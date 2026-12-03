@@ -21,4 +21,4 @@ package:
 	./build_and_package.sh
 
 clean:
-	rm -rf .derivedData dist npm/app
+	rm -rf .derivedData dist npm/app default.profraw packaging/dmg-background*.png packaging/dmg-background.tiff
