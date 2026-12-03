@@ -3,15 +3,82 @@
 import AppKit
 import Foundation
 
+/// Events emitted when website blocking acts directly on a browser tab.
+public enum WebsiteBlockEvent: Sendable {
+    case redirected(rule: TargetRule, url: URL, result: BrowserEnforcementResult, policy: WebsiteShieldAccessPolicy)
+    case continuedFromShield(rule: TargetRule)
+    case avoidedFromShield(rule: TargetRule)
+}
+
 /// Monitors app and browser tab switches to show mindful delays.
 @MainActor
 public final class AppInterceptionEngine: ObservableObject {
+    /// System and self bundle identifiers always exempt from allowlist blocking.
+    public nonisolated static let systemExemptBundleIdentifiers: Set<String> = [
+        "com.apple.finder",
+        "com.apple.systempreferences",
+        "com.apple.dock",
+        "com.apple.Spotlight",
+        "com.apple.controlcenter",
+        "com.apple.loginwindow",
+        "com.apple.SecurityAgent",
+        "com.apple.UserNotificationCenter",
+        "com.apple.notificationcenterui",
+        "com.apple.ScreenSaver.Engine",
+        "com.apple.WindowManager",
+        "com.grasslook.app"
+    ]
+
     // MARK: - Published Properties
     @Published public var rules: [TargetRule]
+    @Published public var blockingMode: BlockingMode = .blocklist
+    @Published public var allowedRules: [TargetRule] = []
     @Published public private(set) var isMonitoring: Bool = false
     @Published public private(set) var activeIntervention: ActiveIntervention?
     @Published public var browserEnforcementAction: BrowserEnforcementAction = .redirectToShield
     @Published public var sendCmdWToNonScriptableBrowsers: Bool = false
+
+    /// Returns whether allowlist mode is currently active and has at least one enabled allowed rule.
+    public var isAllowlistActiveNow: Bool {
+        blockingMode == .allowlistDuringFocus
+            && policyProvider().isFocusSessionActive
+            && allowedRules.contains(where: \.isEnabled)
+    }
+
+    /// Returns whether allowlist mode is currently active with at least one enabled allowed desktop app.
+    public var isAppAllowlistActiveNow: Bool {
+        blockingMode == .allowlistDuringFocus
+            && policyProvider().isFocusSessionActive
+            && allowedRules.contains {
+                guard $0.isEnabled, case .application = $0.kind else { return false }
+                return true
+            }
+    }
+
+    /// Returns whether allowlist mode is currently active with at least one enabled allowed website.
+    public var isWebsiteAllowlistActiveNow: Bool {
+        blockingMode == .allowlistDuringFocus
+            && policyProvider().isFocusSessionActive
+            && allowedRules.contains {
+                guard $0.isEnabled, case .website = $0.kind else { return false }
+                return true
+            }
+    }
+
+    /// Returns true when `bundleIdentifier` matches a protected macOS system process or Grasslook itself.
+    public nonisolated static func isSystemExempt(
+        bundleIdentifier: String,
+        ownBundleIdentifier: String? = Bundle.main.bundleIdentifier
+    ) -> Bool {
+        let normalized = bundleIdentifier.lowercased()
+        if systemExemptBundleIdentifiers.contains(where: { $0.lowercased() == normalized }) {
+            return true
+        }
+        if let ownBundleIdentifier, ownBundleIdentifier.lowercased() == normalized {
+            return true
+        }
+        return false
+    }
 
     // MARK: - Dependencies
     private let browserMonitor: BrowserMonitorProtocol
@@ -22,8 +89,9 @@ public final class AppInterceptionEngine: ObservableObject {
 
     nonisolated(unsafe) private var workspaceObserver: (any NSObjectProtocol)?
     nonisolated(unsafe) private var pollingTask: Task<Void, Never>?
-    private var lastSuppressedHit: (pid: pid_t, host: String, expiresAt: Date)?
+    private var shieldState: ShieldNavigationState = .idle
     private let suppressionWindow: TimeInterval = 2.5
+    private let pendingShieldTransitionWindow: TimeInterval = 6.0
 
     // MARK: - Models
     public struct ActiveIntervention: Identifiable, Sendable {
@@ -49,19 +117,21 @@ public final class AppInterceptionEngine: ObservableObject {
 
     // MARK: - Callbacks
     public var onInterventionTriggered: ((ActiveIntervention) -> Void)?
+    public var policyProvider: @MainActor () -> InterceptionPolicySnapshot = { .daytimeDefault }
+    public var onWebsiteEvent: ((WebsiteBlockEvent) -> Void)?
 
     /// Creates an interception engine with configurable rules, browser monitor, and polling dependencies.
     public init(
         rules: [TargetRule] = TargetRule.defaults,
         browserMonitor: BrowserMonitorProtocol = BrowserMonitor(),
-        cooldownManager: CooldownManager = CooldownManager(),
+        cooldownManager: CooldownManager? = nil,
         pollingInterval: TimeInterval = 1.25,
         frontmostPIDProvider: @escaping @MainActor () -> pid_t? = { NSWorkspace.shared.frontmostApplication?.processIdentifier },
         dateProvider: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.rules = rules
         self.browserMonitor = browserMonitor
-        self.cooldownManager = cooldownManager
+        self.cooldownManager = cooldownManager ?? CooldownManager(dateProvider: dateProvider)
         self.pollingInterval = pollingInterval
         self.frontmostPIDProvider = frontmostPIDProvider
         self.dateProvider = dateProvider
@@ -114,7 +184,7 @@ public final class AppInterceptionEngine: ObservableObject {
             workspaceObserver = nil
         }
         activeIntervention = nil
-        lastSuppressedHit = nil
+        shieldState = .idle
     }
 
     /// Evaluates an application against active rules and triggers friction if necessary.
@@ -122,17 +192,21 @@ public final class AppInterceptionEngine: ObservableObject {
         guard isMonitoring, activeIntervention == nil else { return }
         guard let bundleId = application.bundleIdentifier else { return }
 
-        // 1. Check Native Desktop App Rules
-        for rule in rules where rule.isEnabled {
-            if case .application = rule.kind, rule.matches(bundleIdentifier: bundleId) {
-                if !cooldownManager.isUnderCooldown(for: rule) {
-                    if let frontmostPID = frontmostPIDProvider(), frontmostPID != application.processIdentifier {
-                        return
-                    }
-                    triggerIntervention(for: rule, application: application, targetURL: nil)
-                    return
-                }
+        let policy = policyProvider()
+        if let matchedAppRule = RuleMatcher.matchingApplicationRule(
+            bundleId: bundleId,
+            localizedName: application.localizedName,
+            mode: blockingMode,
+            blockRules: rules,
+            allowedRules: allowedRules,
+            isFocusActive: policy.isFocusSessionActive,
+            cooldownManager: cooldownManager
+        ) {
+            if let frontmostPID = frontmostPIDProvider(), frontmostPID != application.processIdentifier {
+                return
             }
+            triggerIntervention(for: matchedAppRule, application: application, targetURL: nil)
+            return
         }
 
         // 2. Check Browser Website Rules (if app is a supported browser)
@@ -155,19 +229,108 @@ public final class AppInterceptionEngine: ObservableObject {
         }
         guard isMonitoring, activeIntervention == nil else { return }
 
-        let host = activeURL.host?.lowercased() ?? ""
-        if isSuppressed(pid: application.processIdentifier, host: host) {
+        let now = dateProvider()
+        let policy = policyProvider()
+        let shieldPolicy = policy.shieldPolicy
+        let pid = application.processIdentifier
+
+        if BrowserMonitor.isShieldURL(activeURL) {
+            guard shieldPolicy.allowsContinue else {
+                shieldState = .idle
+                return
+            }
+
+            if let returnURL = BrowserMonitor.shieldReturnURL(from: activeURL),
+               let matchedRule = RuleMatcher.matchingWebsiteRule(
+                   url: returnURL,
+                   mode: blockingMode,
+                   blockRules: rules,
+                   allowedRules: allowedRules,
+                   isFocusActive: policy.isFocusSessionActive
+               ) {
+                shieldState = .awaitingContinue(
+                    pid: pid,
+                    rule: matchedRule,
+                    host: returnURL.host?.lowercased() ?? "",
+                    lastSeenAt: now
+                )
+            } else if case .awaitingContinue(let pendingPid, let pendingRule, let pendingHost, _) = shieldState,
+                      pendingPid == pid {
+                shieldState = .awaitingContinue(
+                    pid: pendingPid,
+                    rule: pendingRule,
+                    host: pendingHost,
+                    lastSeenAt: now
+                )
+            }
             return
         }
 
-        for rule in rules where rule.isEnabled {
-            if case .website = rule.kind, rule.matches(url: activeURL) {
-                if !cooldownManager.isUnderCooldown(for: rule) {
-                    triggerIntervention(for: rule, application: application, targetURL: activeURL)
-                    return
-                }
+        if case .awaitingContinue(let pendingPid, let pendingRule, _, let lastSeenAt) = shieldState,
+           pendingPid == pid {
+            if shieldPolicy.allowsContinue &&
+                pendingRule.matches(url: activeURL) &&
+                now.timeIntervalSince(lastSeenAt) <= pendingShieldTransitionWindow {
+                cooldownManager.recordMindfulPass(for: pendingRule)
+                shieldState = .idle
+                onWebsiteEvent?(.continuedFromShield(rule: pendingRule))
+                return
+            }
+
+            shieldState = .idle
+            if !pendingRule.matches(url: activeURL) {
+                onWebsiteEvent?(.avoidedFromShield(rule: pendingRule))
             }
         }
+
+        let host = activeURL.host?.lowercased() ?? ""
+        if case .suppressed(let suppressedPid, let suppressedHost, let expiresAt) = shieldState {
+            if suppressedPid == pid && suppressedHost == host && now < expiresAt {
+                return
+            }
+            shieldState = .idle
+        }
+
+        guard let rule = RuleMatcher.matchingWebsiteRule(
+            url: activeURL,
+            mode: blockingMode,
+            blockRules: rules,
+            allowedRules: allowedRules,
+            isFocusActive: policy.isFocusSessionActive
+        ) else {
+            return
+        }
+
+        if shieldPolicy.allowsContinue && cooldownManager.isUnderCooldown(for: rule) {
+            return
+        }
+
+        shieldState = .suppressed(
+            pid: pid,
+            host: host,
+            expiresAt: now.addingTimeInterval(suppressionWindow)
+        )
+
+        let options = BrowserEnforcementOptions(
+            action: browserEnforcementAction,
+            sendCmdWToNonScriptable: sendCmdWToNonScriptableBrowsers,
+            ruleName: rule.name,
+            blockedURL: activeURL,
+            shieldPolicy: shieldPolicy,
+            unlockAt: policy.unlockDate,
+            delaySeconds: policy.effectiveDelay(for: rule),
+            isDuskCueActive: policy.isDuskCueActive
+        )
+        let result = await browserMonitor.enforceBlock(on: application, options: options)
+        if case .redirectedToShield = result, shieldPolicy.allowsContinue, isMonitoring {
+            shieldState = .awaitingContinue(
+                pid: pid,
+                rule: rule,
+                host: host,
+                lastSeenAt: dateProvider()
+            )
+        }
+        onWebsiteEvent?(.redirected(rule: rule, url: activeURL, result: result, policy: shieldPolicy))
     }
 
     // MARK: - Intervention Actions
@@ -182,19 +345,25 @@ public final class AppInterceptionEngine: ObservableObject {
     public func enforceDismissal(for intervention: ActiveIntervention) async -> BrowserEnforcementResult {
         activeIntervention = nil
 
+        let now = dateProvider()
         let host = intervention.targetURL?.host?.lowercased() ?? ""
-        lastSuppressedHit = (
+        shieldState = .suppressed(
             pid: intervention.application.processIdentifier,
             host: host,
-            expiresAt: dateProvider().addingTimeInterval(suppressionWindow)
+            expiresAt: now.addingTimeInterval(suppressionWindow)
         )
 
         if await shouldEnforceBrowserDismissal(for: intervention) {
+            let policy = policyProvider()
             let options = BrowserEnforcementOptions(
                 action: browserEnforcementAction,
                 sendCmdWToNonScriptable: sendCmdWToNonScriptableBrowsers,
                 ruleName: intervention.rule.name,
-                blockedURL: intervention.targetURL
+                blockedURL: intervention.targetURL,
+                shieldPolicy: policy.shieldPolicy,
+                unlockAt: policy.unlockDate,
+                delaySeconds: policy.effectiveDelay(for: intervention.rule),
+                isDuskCueActive: policy.isDuskCueActive
             )
             return await browserMonitor.enforceBlock(on: intervention.application, options: options)
         } else {
@@ -253,17 +422,6 @@ public final class AppInterceptionEngine: ObservableObject {
             return frontmost
         }
         return NSRunningApplication(processIdentifier: pid)
-    }
-
-    private func isSuppressed(pid: pid_t, host: String) -> Bool {
-        guard let suppressed = lastSuppressedHit else { return false }
-        if suppressed.pid == pid && suppressed.host == host {
-            if dateProvider() < suppressed.expiresAt {
-                return true
-            }
-        }
-        lastSuppressedHit = nil
-        return false
     }
 
     private func triggerIntervention(for rule: TargetRule, application: NSRunningApplication, targetURL: URL?) {

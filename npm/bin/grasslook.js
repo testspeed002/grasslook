@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-const { execSync, spawn } = require('child_process');
+const { execSync, execFileSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
@@ -81,7 +81,7 @@ function main() {
     const pid = getRunningPID();
     if (pid) {
       try {
-        execSync('killall Grasslook 2>/dev/null || true');
+        execFileSync('killall', ['Grasslook']);
         console.log('🛑 Grasslook stopped successfully.');
       } catch (err) {
         console.error('Error stopping Grasslook:', err.message);
@@ -116,7 +116,7 @@ function main() {
     } else {
       console.log(`🌱 Launching Grasslook from ${appPath}...`);
       try {
-        execSync(`open -a "${appPath}"`);
+        execFileSync('open', ['-a', appPath]);
         console.log('✨ Grasslook started in your menu bar!');
       } catch (err) {
         console.error('Failed to launch Grasslook:', err.message);

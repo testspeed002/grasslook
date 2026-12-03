@@ -40,6 +40,7 @@ public final class SettingsWindowController: NSObject, NSWindowDelegate, NSToolb
     private var hostingController: NSHostingController<SettingsPaneView>?
     private weak var coordinator: GrasslookCoordinator?
     private var selectedTab: SettingsTab = .breaks
+    internal private(set) var isActivationEntered = false
 
     public override init() {
         super.init()
@@ -51,14 +52,23 @@ public final class SettingsWindowController: NSObject, NSWindowDelegate, NSToolb
             if selectedTab != initialTab {
                 selectTab(initialTab, animated: false)
             }
-            AppActivationPolicy.enter()
+            enterActivationIfNeeded()
             existing.makeKeyAndOrderFront(nil)
             return
         }
 
         let settingsWindow = makeSettingsWindow(coordinator: coordinator, initialTab: initialTab)
-        AppActivationPolicy.enter()
+        enterActivationIfNeeded()
         settingsWindow.makeKeyAndOrderFront(nil)
+    }
+
+    private func enterActivationIfNeeded() {
+        if !isActivationEntered {
+            AppActivationPolicy.enter()
+            isActivationEntered = true
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+        }
     }
 
     /// Builds and configures the preference-style NSWindow for live display or unit tests.
@@ -114,6 +124,8 @@ public final class SettingsWindowController: NSObject, NSWindowDelegate, NSToolb
     }
 
     public func windowWillClose(_ notification: Notification) {
+        guard isActivationEntered else { return }
+        isActivationEntered = false
         AppActivationPolicy.leave()
     }
 

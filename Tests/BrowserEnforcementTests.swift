@@ -49,16 +49,60 @@ final class BrowserEnforcementTests: XCTestCase {
             )
         )
 
-        let components = try XCTUnwrap(URLComponents(url: built, resolvingAgainstBaseURL: false))
-        let queryMap = Dictionary(
-            uniqueKeysWithValues: (components.queryItems ?? []).compactMap { item in
-                item.value.map { (item.name, $0) }
-            }
-        )
+        let queryMap = queryDictionary(for: built)
 
         XCTAssertEqual(built.path, "/tmp/shield.html")
         XCTAssertEqual(queryMap["from"], "https://x.com/home")
         XCTAssertEqual(queryMap["rule"], "Social Media")
+        XCTAssertNil(queryMap["locked"])
+    }
+
+    func testBuildShieldURLForLockedFocusAndCurfewOmitsFrom() throws {
+        let shieldFile = URL(fileURLWithPath: "/tmp/shield.html")
+        let blocked = try XCTUnwrap(URL(string: "https://x.com/home"))
+
+        let focusURL = try XCTUnwrap(
+            BrowserMonitor.buildShieldURL(
+                blockedURL: blocked,
+                ruleName: "Social Media",
+                shieldPolicy: .lockedByFocus,
+                shieldFileURL: shieldFile
+            )
+        )
+        let focusItems = try XCTUnwrap(URLComponents(url: focusURL, resolvingAgainstBaseURL: false)?.queryItems)
+        XCTAssertNil(focusItems.first(where: { $0.name == "from" }))
+        XCTAssertEqual(focusItems.first(where: { $0.name == "locked" })?.value, "focus")
+        XCTAssertEqual(focusItems.first(where: { $0.name == "rule" })?.value, "Social Media")
+        XCTAssertNil(BrowserMonitor.shieldReturnURL(from: focusURL))
+
+        let curfewURL = try XCTUnwrap(
+            BrowserMonitor.buildShieldURL(
+                blockedURL: blocked,
+                ruleName: "Social Media",
+                shieldPolicy: .lockedByCurfew,
+                shieldFileURL: shieldFile
+            )
+        )
+        let curfewItems = try XCTUnwrap(URLComponents(url: curfewURL, resolvingAgainstBaseURL: false)?.queryItems)
+        XCTAssertNil(curfewItems.first(where: { $0.name == "from" }))
+        XCTAssertEqual(curfewItems.first(where: { $0.name == "locked" })?.value, "curfew")
+        XCTAssertNil(BrowserMonitor.shieldReturnURL(from: curfewURL))
+    }
+
+    func testIsShieldURLAndShieldReturnURLValidation() throws {
+        let unlocked = try XCTUnwrap(URL(string: "file:///tmp/Resources/shield.html?from=https%3A%2F%2Fx.com%2Fhome&rule=X"))
+        let focusLocked = try XCTUnwrap(URL(string: "file:///tmp/Resources/shield.html?from=https%3A%2F%2Fx.com%2Fhome&locked=focus"))
+        let unsafeFrom = try XCTUnwrap(URL(string: "file:///tmp/Resources/shield.html?from=javascript:alert(1)"))
+        let otherFile = URL(fileURLWithPath: "/tmp/index.html")
+        let webURL = try XCTUnwrap(URL(string: "https://x.com/home"))
+
+        XCTAssertTrue(BrowserMonitor.isShieldURL(unlocked))
+        XCTAssertEqual(BrowserMonitor.shieldReturnURL(from: unlocked)?.absoluteString, "https://x.com/home")
+        XCTAssertNil(BrowserMonitor.shieldReturnURL(from: focusLocked))
+        XCTAssertNil(BrowserMonitor.shieldReturnURL(from: unsafeFrom))
+        XCTAssertFalse(BrowserMonitor.isShieldURL(otherFile))
+        XCTAssertNil(BrowserMonitor.shieldReturnURL(from: otherFile))
+        XCTAssertFalse(BrowserMonitor.isShieldURL(webURL))
     }
 
     func testBuildShieldURLOmitsUnsafeBlockedURLScheme() throws {
@@ -79,6 +123,112 @@ final class BrowserEnforcementTests: XCTestCase {
         XCTAssertTrue(queryNames.contains("rule"))
     }
 
+    func testBuildShieldURLIncludesUntilEpochMillisAndConditionalDelay() throws {
+        let shieldFile = URL(fileURLWithPath: "/tmp/shield.html")
+        let blocked = try XCTUnwrap(URL(string: "https://x.com/home"))
+        let unlockAt = Date(timeIntervalSince1970: 1_795_420_000.25)
+        let expectedUntil = String(Int64((unlockAt.timeIntervalSince1970 * 1000.0).rounded()))
+
+        // Unlocked with positive fractional delay -> includes from, delay (ceil), and until
+        let unlockedDelayed = try XCTUnwrap(
+            BrowserMonitor.buildShieldURL(
+                blockedURL: blocked,
+                ruleName: "Social Media",
+                shieldPolicy: .allowContinue,
+                unlockAt: unlockAt,
+                delaySeconds: 4.2,
+                shieldFileURL: shieldFile
+            )
+        )
+        let unlockedDelayedMap = queryDictionary(for: unlockedDelayed)
+        XCTAssertEqual(unlockedDelayedMap["from"], "https://x.com/home")
+        XCTAssertEqual(unlockedDelayedMap["delay"], "5")
+        XCTAssertEqual(unlockedDelayedMap["until"], expectedUntil)
+        XCTAssertNil(unlockedDelayedMap["locked"])
+
+        // Unlocked with zero or negative delay -> omits delay
+        for nonPositiveDelay in [0.0, -2.5] {
+            let url = try XCTUnwrap(
+                BrowserMonitor.buildShieldURL(
+                    blockedURL: blocked,
+                    ruleName: "Social Media",
+                    shieldPolicy: .allowContinue,
+                    unlockAt: unlockAt,
+                    delaySeconds: nonPositiveDelay,
+                    shieldFileURL: shieldFile
+                )
+            )
+            let map = queryDictionary(for: url)
+            XCTAssertNil(map["delay"], "Expected delay to be omitted for \(nonPositiveDelay)")
+            XCTAssertEqual(map["until"], expectedUntil)
+            XCTAssertEqual(map["from"], "https://x.com/home")
+        }
+
+        // Locked by focus or curfew -> omits delay and from even when delaySeconds > 0, preserves until
+        for (policy, expectedLockedValue) in [
+            (WebsiteShieldAccessPolicy.lockedByFocus, "focus"),
+            (WebsiteShieldAccessPolicy.lockedByCurfew, "curfew")
+        ] {
+            let lockedURL = try XCTUnwrap(
+                BrowserMonitor.buildShieldURL(
+                    blockedURL: blocked,
+                    ruleName: "Social Media",
+                    shieldPolicy: policy,
+                    unlockAt: unlockAt,
+                    delaySeconds: 15.0,
+                    shieldFileURL: shieldFile
+                )
+            )
+            let lockedMap = queryDictionary(for: lockedURL)
+            XCTAssertEqual(lockedMap["locked"], expectedLockedValue)
+            XCTAssertEqual(lockedMap["until"], expectedUntil)
+            XCTAssertNil(lockedMap["delay"])
+            XCTAssertNil(lockedMap["from"])
+        }
+    }
+
+    func testBuildShieldURLIncludesDuskQueryParameterWhenSpecified() throws {
+        let shieldFile = URL(fileURLWithPath: "/tmp/shield.html")
+        let blocked = try XCTUnwrap(URL(string: "https://x.com/home"))
+
+        let duskOnURL = try XCTUnwrap(
+            BrowserMonitor.buildShieldURL(
+                blockedURL: blocked,
+                ruleName: "Social Media",
+                isDuskCueActive: true,
+                shieldFileURL: shieldFile
+            )
+        )
+        XCTAssertEqual(queryDictionary(for: duskOnURL)["dusk"], "1")
+
+        let duskOffURL = try XCTUnwrap(
+            BrowserMonitor.buildShieldURL(
+                blockedURL: blocked,
+                ruleName: "Social Media",
+                isDuskCueActive: false,
+                shieldFileURL: shieldFile
+            )
+        )
+        XCTAssertEqual(queryDictionary(for: duskOffURL)["dusk"], "0")
+
+        let duskNilURL = try XCTUnwrap(
+            BrowserMonitor.buildShieldURL(
+                blockedURL: blocked,
+                ruleName: "Social Media",
+                isDuskCueActive: nil,
+                shieldFileURL: shieldFile
+            )
+        )
+        XCTAssertNil(queryDictionary(for: duskNilURL)["dusk"])
+    }
+
+    private func queryDictionary(for url: URL) -> [String: String] {
+        let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        return Dictionary(uniqueKeysWithValues: items.compactMap { item in
+            item.value.map { (item.name, $0) }
+        })
+    }
+
     // MARK: - Zero-CSS-Blur Static Assertion
 
     func testShieldHTMLHasZeroCSSBlurFiltersAndStrictSchemeValidation() throws {
@@ -95,6 +245,7 @@ final class BrowserEnforcementTests: XCTestCase {
         XCTAssertFalse(html.contains("innerHTML"), "Resources/shield.html must not use innerHTML")
         XCTAssertTrue(html.contains("shield-bg.jpg"), "Resources/shield.html should reference relative shield-bg.jpg")
         XCTAssertTrue(html.contains("http:") && html.contains("https:"), "Resources/shield.html must validate http/https schemes")
+        XCTAssertTrue(html.contains("locked") && html.contains("\"curfew\"") && html.contains("\"focus\""), "Resources/shield.html must handle focus and curfew lock modes")
     }
 
     // MARK: - MockBrowserMonitor Async Extraction & Enforcement

@@ -62,7 +62,7 @@
       z-index: 1;
       width: 100%;
       max-width: 480px;
-      padding: 36px 32px;
+      padding: 32px 32px;
       border-radius: 20px;
       background-color: var(--card-bg);
       border: 1px solid var(--card-border);
@@ -81,12 +81,72 @@
       color: var(--accent);
       background-color: var(--pill-bg);
       border: 1px solid var(--pill-border);
-      margin-bottom: 18px;
+      margin-bottom: 16px;
+    }
+
+    .breath-ring-wrap {
+      position: relative;
+      width: 124px;
+      height: 124px;
+      margin: 0 auto 18px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .breath-ring {
+      display: block;
+      width: 124px;
+      height: 124px;
+    }
+
+    .breath-ring-track {
+      fill: none;
+      stroke: rgba(255, 255, 255, 0.12);
+      stroke-width: 5;
+    }
+
+    .breath-ring-progress {
+      fill: none;
+      stroke: var(--accent);
+      stroke-width: 5;
+      stroke-linecap: round;
+      stroke-dasharray: 326.73;
+      stroke-dashoffset: 280;
+      animation: breathRingProgress 10s ease-in-out infinite;
+    }
+
+    @keyframes breathRingProgress {
+      0% {
+        stroke-dashoffset: 280;
+      }
+      40% {
+        stroke-dashoffset: 0;
+      }
+      60% {
+        stroke-dashoffset: 0;
+      }
+      100% {
+        stroke-dashoffset: 280;
+      }
+    }
+
+    .breath-phase {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 14px;
+      font-weight: 600;
+      letter-spacing: 0.03em;
+      color: var(--text-primary);
+      pointer-events: none;
     }
 
     .clock {
       display: none;
-      margin-bottom: 14px;
+      margin-bottom: 12px;
       font-size: 14px;
       font-weight: 500;
       letter-spacing: 0.04em;
@@ -98,23 +158,48 @@
     }
 
     h1 {
-      font-size: 28px;
+      font-size: 26px;
       font-weight: 600;
       letter-spacing: -0.02em;
       line-height: 1.25;
-      margin-bottom: 12px;
+      margin-bottom: 10px;
     }
 
     .subtitle {
       font-size: 15px;
-      line-height: 1.6;
+      line-height: 1.55;
       color: var(--text-secondary);
-      margin-bottom: 24px;
+      margin-bottom: 18px;
+    }
+
+    .unlock-status {
+      display: none;
+      width: fit-content;
+      margin: 0 auto 14px;
+      padding: 8px 14px;
+      border-radius: 10px;
+      background-color: rgba(124, 197, 154, 0.12);
+      border: 1px solid rgba(124, 197, 154, 0.28);
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--text-primary);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .unlock-status.curfew {
+      background-color: rgba(243, 200, 152, 0.12);
+      border-color: rgba(243, 200, 152, 0.28);
+      color: #f7dec0;
+    }
+
+    .unlock-status.visible {
+      display: block;
     }
 
     .rule-badge {
       display: none;
-      margin: 0 auto 22px;
+      width: fit-content;
+      margin: 0 auto 18px;
       padding: 8px 14px;
       border-radius: 10px;
       background-color: rgba(255, 255, 255, 0.07);
@@ -124,7 +209,7 @@
     }
 
     .rule-badge.visible {
-      display: inline-block;
+      display: block;
     }
 
     .actions {
@@ -143,7 +228,8 @@
       font-size: 14px;
       font-weight: 600;
       text-decoration: none;
-      transition: background-color 0.2s ease, transform 0.15s ease;
+      font-variant-numeric: tabular-nums;
+      transition: background-color 0.2s ease, transform 0.15s ease, opacity 0.2s ease;
     }
 
     .return-link:hover {
@@ -151,9 +237,42 @@
       transform: translateY(-1px);
     }
 
+    .return-link.disabled {
+      background-color: rgba(124, 197, 154, 0.22);
+      color: rgba(243, 246, 248, 0.72);
+      border: 1px solid rgba(124, 197, 154, 0.28);
+      cursor: not-allowed;
+      transform: none;
+    }
+
+    .return-link.disabled:hover {
+      background-color: rgba(124, 197, 154, 0.22);
+      transform: none;
+    }
+
     .hint {
       font-size: 12px;
       color: rgba(226, 234, 240, 0.56);
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .scrim {
+        transition: none;
+      }
+
+      .breath-ring-progress {
+        animation: none;
+        stroke-dashoffset: 0;
+        opacity: 0.72;
+      }
+
+      .return-link {
+        transition: none;
+      }
+
+      .return-link:hover {
+        transform: none;
+      }
     }
   </style>
 </head>
@@ -161,15 +280,23 @@
   <main class="scene">
     <div id="scrim" class="scrim"></div>
     <section class="card" aria-label="Mindful pause shield">
-      <div class="eyebrow">Grasslook Pause</div>
+      <div id="eyebrow" class="eyebrow">Grasslook Pause</div>
+      <div class="breath-ring-wrap">
+        <svg class="breath-ring" viewBox="0 0 124 124" width="124" height="124" aria-hidden="true">
+          <circle class="breath-ring-track" cx="62" cy="62" r="52" />
+          <circle class="breath-ring-progress" cx="62" cy="62" r="52" transform="rotate(-90 62 62)" />
+        </svg>
+        <span id="breath-phase" class="breath-phase">Inhale</span>
+      </div>
       <div id="night-clock" class="clock" aria-live="polite"></div>
-      <h1>Take a breath before continuing</h1>
-      <p class="subtitle">
+      <h1 id="heading">Take a breath before continuing</h1>
+      <p id="subtitle" class="subtitle">
         This tab was paused to help you stay intentional with your attention and rest your eyes.
       </p>
+      <div id="unlock-status" class="unlock-status" aria-live="polite"></div>
       <div id="rule-badge" class="rule-badge"></div>
       <div id="actions" class="actions">
-        <span class="hint">Close this tab when you are ready to return to your work.</span>
+        <span id="hint" class="hint">Close this tab when you are ready to return to your work.</span>
       </div>
     </section>
   </main>
@@ -177,6 +304,12 @@
   <script>
     (function () {
       "use strict";
+
+      var params = new URLSearchParams(window.location.search);
+      var duskParam = (params.get("dusk") || "").trim();
+      var lockedMode = (params.get("locked") || "").trim().toLowerCase();
+      var isCurfewLocked = lockedMode === "curfew";
+      var isFocusLocked = lockedMode === "focus";
 
       function isSafeHttpURL(rawValue) {
         if (!rawValue || typeof rawValue !== "string") {
@@ -201,28 +334,117 @@
         }
       }
 
+      function parsePositiveNumber(rawValue) {
+        if (rawValue === null || rawValue === undefined) {
+          return NaN;
+        }
+        var trimmed = String(rawValue).trim();
+        if (!trimmed) {
+          return NaN;
+        }
+        var parsed = Number(trimmed);
+        return Number.isFinite(parsed) && parsed > 0 ? parsed : NaN;
+      }
+
+      function parseDelaySeconds(rawValue) {
+        var parsed = parsePositiveNumber(rawValue);
+        return Number.isFinite(parsed) ? Math.min(30, Math.ceil(parsed)) : 0;
+      }
+
+      function formatRemainingDuration(remainingMs) {
+        var totalSeconds = Math.max(0, Math.ceil(remainingMs / 1000));
+        if (totalSeconds >= 3600) {
+          var hours = Math.floor(totalSeconds / 3600);
+          var minutes = Math.floor((totalSeconds % 3600) / 60);
+          return hours + "h " + minutes + "m";
+        }
+        var mins = Math.floor(totalSeconds / 60);
+        var secs = totalSeconds % 60;
+        return mins + "m " + secs + "s";
+      }
+
+      function initBreathingPhase() {
+        var phaseEl = document.getElementById("breath-phase");
+        if (!phaseEl) {
+          return;
+        }
+
+        var motionQuery = typeof window.matchMedia === "function"
+          ? window.matchMedia("(prefers-reduced-motion: reduce)")
+          : null;
+        var cycleTimerId = null;
+        var cycleStartMs = Date.now();
+
+        function updatePhaseText() {
+          if (motionQuery && motionQuery.matches) {
+            phaseEl.textContent = "Breathe";
+            return;
+          }
+          var elapsed = (Date.now() - cycleStartMs) % 10000;
+          if (elapsed < 4000) {
+            phaseEl.textContent = "Inhale";
+          } else if (elapsed < 6000) {
+            phaseEl.textContent = "Hold";
+          } else {
+            phaseEl.textContent = "Exhale";
+          }
+        }
+
+        function syncMotionState() {
+          if (cycleTimerId !== null) {
+            window.clearInterval(cycleTimerId);
+            cycleTimerId = null;
+          }
+          if (motionQuery && motionQuery.matches) {
+            phaseEl.textContent = "Breathe";
+            return;
+          }
+          cycleStartMs = Date.now();
+          updatePhaseText();
+          cycleTimerId = window.setInterval(updatePhaseText, 250);
+        }
+
+        if (motionQuery && typeof motionQuery.addEventListener === "function") {
+          motionQuery.addEventListener("change", syncMotionState);
+        }
+
+        syncMotionState();
+      }
+
       function updateNightState() {
         var now = new Date();
         var hour = now.getHours();
         var isLateNight = hour >= 22 || hour < 6;
         var scrim = document.getElementById("scrim");
         var clockEl = document.getElementById("night-clock");
+        var useDuskScrim;
+
+        if (duskParam === "1") {
+          useDuskScrim = true;
+        } else if (duskParam === "0") {
+          useDuskScrim = isCurfewLocked;
+        } else {
+          useDuskScrim = isLateNight || isCurfewLocked;
+        }
+
+        if (useDuskScrim) {
+          scrim.classList.add("dusk");
+        } else {
+          scrim.classList.remove("dusk");
+        }
 
         if (isLateNight) {
-          scrim.classList.add("dusk");
           clockEl.classList.add("visible");
           clockEl.textContent = "Local time: " + now.toLocaleTimeString([], {
             hour: "numeric",
             minute: "2-digit"
           });
         } else {
-          scrim.classList.remove("dusk");
           clockEl.classList.remove("visible");
           clockEl.textContent = "";
         }
       }
 
-      var params = new URLSearchParams(window.location.search);
       var ruleName = params.get("rule");
       if (ruleName && ruleName.trim()) {
         var badge = document.getElementById("rule-badge");
@@ -230,17 +452,104 @@
         badge.classList.add("visible");
       }
 
-      var safeReturnURL = isSafeHttpURL(params.get("from"));
-      if (safeReturnURL) {
-        var actions = document.getElementById("actions");
-        var link = document.createElement("a");
-        link.className = "return-link";
-        link.setAttribute("href", safeReturnURL.href);
-        link.setAttribute("rel", "noopener noreferrer");
-        link.textContent = "Continue to " + safeReturnURL.hostname;
-        actions.insertBefore(link, actions.firstChild);
+      var eyebrowEl = document.getElementById("eyebrow");
+      var headingEl = document.getElementById("heading");
+      var subtitleEl = document.getElementById("subtitle");
+      var hintEl = document.getElementById("hint");
+      var unlockStatusEl = document.getElementById("unlock-status");
+      var untilMs = parsePositiveNumber(params.get("until"));
+
+      function startUnlockCountdown(mode) {
+        if (!Number.isFinite(untilMs)) {
+          return;
+        }
+        var formattedTime = new Date(untilMs).toLocaleTimeString([], {
+          hour: "numeric",
+          minute: "2-digit"
+        });
+        var prefix = mode === "curfew" ? "Unlocks at " : "Focus ends at ";
+        if (mode === "curfew") {
+          unlockStatusEl.classList.add("curfew");
+        }
+        unlockStatusEl.classList.add("visible");
+
+        var countdownTimerId = null;
+        function renderUnlockStatus() {
+          var remaining = untilMs - Date.now();
+          if (remaining <= 0) {
+            unlockStatusEl.textContent = "Session ended. You can close or reload this tab.";
+            if (countdownTimerId !== null) {
+              window.clearInterval(countdownTimerId);
+              countdownTimerId = null;
+            }
+            return;
+          }
+          unlockStatusEl.textContent =
+            prefix + formattedTime + " \u00B7 " + formatRemainingDuration(remaining) + " left";
+        }
+
+        renderUnlockStatus();
+        if (untilMs > Date.now()) {
+          countdownTimerId = window.setInterval(renderUnlockStatus, 1000);
+        }
       }
 
+      if (isCurfewLocked) {
+        eyebrowEl.textContent = "Curfew Active";
+        headingEl.textContent = "Blocked until curfew ends";
+        subtitleEl.textContent = "Continuing to blocked websites is disabled during your curfew window.";
+        hintEl.textContent = "Close this tab to protect your rest.";
+        startUnlockCountdown("curfew");
+      } else if (isFocusLocked) {
+        eyebrowEl.textContent = "Focus Lock";
+        headingEl.textContent = "Stay focused";
+        subtitleEl.textContent = "Continuing to blocked websites is disabled during your focus session.";
+        hintEl.textContent = "Close this tab to return to your work.";
+        startUnlockCountdown("focus");
+      } else {
+        var safeReturnURL = isSafeHttpURL(params.get("from"));
+        if (safeReturnURL) {
+          var actions = document.getElementById("actions");
+          var link = document.createElement("a");
+          var remainingDelay = parseDelaySeconds(params.get("delay"));
+          var continueLabel = "Continue to " + safeReturnURL.hostname;
+
+          link.className = "return-link";
+          link.setAttribute("href", safeReturnURL.href);
+          link.setAttribute("rel", "noopener noreferrer");
+
+          link.addEventListener("click", function (event) {
+            if (remainingDelay > 0) {
+              event.preventDefault();
+            }
+          });
+
+          if (remainingDelay > 0) {
+            link.classList.add("disabled");
+            link.setAttribute("aria-disabled", "true");
+            link.textContent = "Take a breath (" + remainingDelay + "s)...";
+
+            var delayTimerId = window.setInterval(function () {
+              remainingDelay -= 1;
+              if (remainingDelay > 0) {
+                link.textContent = "Take a breath (" + remainingDelay + "s)...";
+              } else {
+                remainingDelay = 0;
+                link.classList.remove("disabled");
+                link.removeAttribute("aria-disabled");
+                link.textContent = continueLabel;
+                window.clearInterval(delayTimerId);
+              }
+            }, 1000);
+          } else {
+            link.textContent = continueLabel;
+          }
+
+          actions.insertBefore(link, actions.firstChild);
+        }
+      }
+
+      initBreathingPhase();
       updateNightState();
       window.setInterval(updateNightState, 15000);
     })();

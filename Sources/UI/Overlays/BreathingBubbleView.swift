@@ -11,6 +11,7 @@ public struct BreathingBubbleView: View {
     public let focusPhase: FocusPhase
     public let isStrictCurfew: Bool
     public let isDuskCueActive: Bool
+    public let isFocusLocked: Bool
     public let canUseBreakGlass: Bool
     public let breakGlassWaitSeconds: TimeInterval
     public let breakGlassMinNoteLength: Int
@@ -19,6 +20,7 @@ public struct BreathingBubbleView: View {
     public let onCloseApp: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ScaledMetric(relativeTo: .largeTitle) private var breathIconSize: CGFloat = 32
     @State private var viewOpacity: Double = 0.0
     @State private var phase: BreathingPhase = .inhale
     @State private var scale: CGFloat = 0.85
@@ -126,6 +128,7 @@ public struct BreathingBubbleView: View {
         focusPhase: FocusPhase = .daytime,
         isStrictCurfew: Bool = false,
         isDuskCueActive: Bool = false,
+        isFocusLocked: Bool = false,
         canUseBreakGlass: Bool = false,
         breakGlassWaitSeconds: TimeInterval = 30.0,
         breakGlassMinNoteLength: Int = 4,
@@ -140,6 +143,7 @@ public struct BreathingBubbleView: View {
         self.focusPhase = focusPhase
         self.isStrictCurfew = isStrictCurfew
         self.isDuskCueActive = isDuskCueActive
+        self.isFocusLocked = isFocusLocked
         self.canUseBreakGlass = canUseBreakGlass
         self.breakGlassWaitSeconds = breakGlassWaitSeconds
         self.breakGlassMinNoteLength = breakGlassMinNoteLength
@@ -167,6 +171,7 @@ public struct BreathingBubbleView: View {
                         HStack(spacing: 6) {
                             Image(systemName: "moon.stars.fill")
                                 .font(.caption)
+                                .accessibilityHidden(true)
                             Text(context.date, style: .time)
                                 .font(.caption.monospacedDigit())
                             if focusPhase == .curfew {
@@ -190,6 +195,7 @@ public struct BreathingBubbleView: View {
                         Image(systemName: "shield.lefthalf.filled")
                             .foregroundStyle(accentColor)
                             .font(.title2)
+                            .accessibilityHidden(true)
                         Text(targetDisplayTitle)
                             .font(.title2.weight(.medium))
                             .foregroundStyle(.primary)
@@ -215,8 +221,9 @@ public struct BreathingBubbleView: View {
 
                     VStack(spacing: 8) {
                         Image(systemName: isBreathingComplete ? "checkmark.circle.fill" : phase.sfSymbol)
-                            .font(.system(size: 32))
+                            .font(.system(size: breathIconSize))
                             .foregroundStyle(isBreathingComplete ? accentColor : (phase == .hold ? secondaryAccentColor : .primary))
+                            .accessibilityHidden(true)
 
                         Text(isBreathingComplete ? "Ready" : phase.text)
                             .font(.headline.weight(.semibold))
@@ -232,13 +239,18 @@ public struct BreathingBubbleView: View {
                 .frame(height: 224)
 
                 VStack(spacing: 12) {
-                    Text(isStrictCurfew ? "Curfew is active. Rest comes first." : "Do you still want to open this?")
+                    Text(
+                        isStrictCurfew
+                            ? "Curfew is active. Rest comes first."
+                            : (isFocusLocked ? "This app isn't on your Focus allowlist." : "Do you still want to open this?")
+                    )
                         .font(.callout)
                         .foregroundStyle(.secondary)
 
                     Button(action: onCloseApp) {
                         HStack(spacing: 8) {
                             Image(systemName: "leaf.fill")
+                                .accessibilityHidden(true)
                             Text(closeActionLabel)
                                 .fontWeight(.semibold)
                         }
@@ -254,10 +266,17 @@ public struct BreathingBubbleView: View {
 
                     if isStrictCurfew {
                         curfewControls
+                    } else if isFocusLocked {
+                        Text("Focus Session is active. Stay on track.")
+                            .font(.callout)
+                            .multilineTextAlignment(.center)
+                            .foregroundStyle(.secondary)
+                            .padding(.top, 4)
                     } else {
                         Button(action: onProceed) {
                             HStack(spacing: 6) {
                                 Image(systemName: isBreathingComplete ? "arrow.forward.circle" : "lock.fill")
+                                    .accessibilityHidden(true)
                                 Text(isBreathingComplete ? "Continue (\(formattedCooldown(cooldownDuration)))" : "Continue")
                                     .font(.subheadline.weight(isBreathingComplete ? .medium : .regular))
                             }

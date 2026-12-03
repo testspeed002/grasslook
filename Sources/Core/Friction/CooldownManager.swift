@@ -23,27 +23,26 @@ public final class CooldownManager: @unchecked Sendable {
 
     /// Registers or replaces the callback invoked outside the lock whenever cooldowns mutate.
     public func setOnChange(_ handler: (@Sendable ([String: Date]) -> Void)?) {
-        lock.lock()
-        onChange = handler
-        lock.unlock()
+        lock.withLock {
+            onChange = handler
+        }
     }
 
     /// Returns a snapshot of currently non-expired cooldown expiration dates keyed by rule cache key.
     public func activeCooldownsSnapshot() -> [String: Date] {
         let now = dateProvider()
-        lock.lock()
-        let active = cooldowns.filter { $0.value > now }
-        lock.unlock()
-        return active
+        return lock.withLock {
+            cooldowns.filter { $0.value > now }
+        }
     }
 
     /// Replaces the in-memory cooldowns without triggering `onChange`.
     public func replaceCooldowns(_ newCooldowns: [String: Date]) {
         let now = dateProvider()
         let filtered = newCooldowns.filter { $0.value > now }
-        lock.lock()
-        cooldowns = filtered
-        lock.unlock()
+        lock.withLock {
+            cooldowns = filtered
+        }
     }
 
     /// Records that the user continued past the delay.
@@ -51,11 +50,10 @@ public final class CooldownManager: @unchecked Sendable {
         let key = Self.cacheKey(for: rule)
         let expiration = dateProvider().addingTimeInterval(rule.cooldownDuration)
 
-        lock.lock()
-        cooldowns[key] = expiration
-        let snapshot = cooldowns
-        let handler = onChange
-        lock.unlock()
+        let (snapshot, handler) = lock.withLock {
+            cooldowns[key] = expiration
+            return (cooldowns, onChange)
+        }
 
         handler?(snapshot)
     }
@@ -65,22 +63,19 @@ public final class CooldownManager: @unchecked Sendable {
         let key = Self.cacheKey(for: rule)
         let now = dateProvider()
 
-        lock.lock()
-        guard let expiration = cooldowns[key] else {
-            lock.unlock()
-            return false
+        let outcome: (isUnder: Bool, snapshot: [String: Date], handler: (@Sendable ([String: Date]) -> Void)?) = lock.withLock {
+            guard let expiration = cooldowns[key] else {
+                return (false, [:], nil)
+            }
+            if now < expiration {
+                return (true, [:], nil)
+            }
+            cooldowns.removeValue(forKey: key)
+            return (false, cooldowns, onChange)
         }
-        if now < expiration {
-            lock.unlock()
-            return true
-        }
-        cooldowns.removeValue(forKey: key)
-        let snapshot = cooldowns
-        let handler = onChange
-        lock.unlock()
 
-        handler?(snapshot)
-        return false
+        outcome.handler?(outcome.snapshot)
+        return outcome.isUnder
     }
 
     /// Returns the remaining seconds in the cooldown window, or nil if inactive.
@@ -88,36 +83,32 @@ public final class CooldownManager: @unchecked Sendable {
         let key = Self.cacheKey(for: rule)
         let now = dateProvider()
 
-        lock.lock()
-        guard let expiration = cooldowns[key] else {
-            lock.unlock()
-            return nil
+        let outcome: (remaining: TimeInterval?, snapshot: [String: Date], handler: (@Sendable ([String: Date]) -> Void)?) = lock.withLock {
+            guard let expiration = cooldowns[key] else {
+                return (nil, [:], nil)
+            }
+            let remaining = expiration.timeIntervalSince(now)
+            if remaining > 0 {
+                return (remaining, [:], nil)
+            }
+            cooldowns.removeValue(forKey: key)
+            return (nil, cooldowns, onChange)
         }
-        let remaining = expiration.timeIntervalSince(now)
-        if remaining > 0 {
-            lock.unlock()
-            return remaining
-        }
-        cooldowns.removeValue(forKey: key)
-        let snapshot = cooldowns
-        let handler = onChange
-        lock.unlock()
 
-        handler?(snapshot)
-        return nil
+        outcome.handler?(outcome.snapshot)
+        return outcome.remaining
     }
 
     /// Clears all active cooldowns.
     public func clearAll() {
-        lock.lock()
-        let hadEntries = !cooldowns.isEmpty
-        cooldowns.removeAll()
-        let snapshot = cooldowns
-        let handler = onChange
-        lock.unlock()
+        let outcome: (hadEntries: Bool, snapshot: [String: Date], handler: (@Sendable ([String: Date]) -> Void)?) = lock.withLock {
+            let hadEntries = !cooldowns.isEmpty
+            cooldowns.removeAll()
+            return (hadEntries, cooldowns, onChange)
+        }
 
-        if hadEntries {
-            handler?(snapshot)
+        if outcome.hadEntries {
+            outcome.handler?(outcome.snapshot)
         }
     }
 

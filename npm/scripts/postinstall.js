@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-const { execSync } = require('child_process');
+const { execFileSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
@@ -21,9 +21,9 @@ function main() {
     try {
       console.log('==> Installing Grasslook into /Applications...');
       if (fs.existsSync(targetApp)) {
-        try { execSync(`rm -rf "${targetApp}"`); } catch (_) {}
+        try { fs.rmSync(targetApp, { recursive: true, force: true }); } catch (_) {}
       }
-      execSync(`tar -xzf "${bundledArchive}" -C "${targetDir}"`);
+      execFileSync('tar', ['-xzf', bundledArchive, '-C', targetDir]);
       console.log('🌱 Grasslook installed successfully to /Applications/Grasslook.app');
       return;
     } catch (err) {
@@ -32,9 +32,9 @@ function main() {
         fs.mkdirSync(userFallbackDir, { recursive: true });
       }
       if (fs.existsSync(userFallbackApp)) {
-        try { execSync(`rm -rf "${userFallbackApp}"`); } catch (_) {}
+        try { fs.rmSync(userFallbackApp, { recursive: true, force: true }); } catch (_) {}
       }
-      execSync(`tar -xzf "${bundledArchive}" -C "${userFallbackDir}"`);
+      execFileSync('tar', ['-xzf', bundledArchive, '-C', userFallbackDir]);
       console.log(`🌱 Grasslook installed successfully to ${userFallbackApp}`);
       return;
     }

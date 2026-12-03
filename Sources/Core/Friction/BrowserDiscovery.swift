@@ -189,10 +189,9 @@ public final class BrowserDiscovery: @unchecked Sendable {
     @discardableResult
     public func discoverInstalledBrowsers(forceRefresh: Bool = false) -> [BrowserProfile] {
         if !forceRefresh {
-            lock.lock()
-            let alreadyDiscovered = hasDiscovered
-            let snapshot = Array(cachedProfilesByBundleID.values)
-            lock.unlock()
+            let (alreadyDiscovered, snapshot) = lock.withLock {
+                (hasDiscovered, Array(cachedProfilesByBundleID.values))
+            }
 
             if alreadyDiscovered {
                 return Self.sortedProfiles(snapshot)
@@ -212,10 +211,10 @@ public final class BrowserDiscovery: @unchecked Sendable {
             }
         }
 
-        lock.lock()
-        cachedProfilesByBundleID = discovered
-        hasDiscovered = true
-        lock.unlock()
+        lock.withLock {
+            cachedProfilesByBundleID = discovered
+            hasDiscovered = true
+        }
 
         return Self.sortedProfiles(Array(discovered.values))
     }
@@ -274,10 +273,9 @@ public final class BrowserDiscovery: @unchecked Sendable {
             return nil
         }
 
-        lock.lock()
-        let alreadyDiscovered = hasDiscovered
-        let cached = cachedProfilesByBundleID[normalized]
-        lock.unlock()
+        let (alreadyDiscovered, cached) = lock.withLock {
+            (hasDiscovered, cachedProfilesByBundleID[normalized])
+        }
 
         if alreadyDiscovered {
             return cached
@@ -285,10 +283,9 @@ public final class BrowserDiscovery: @unchecked Sendable {
 
         _ = discoverInstalledBrowsers(forceRefresh: false)
 
-        lock.lock()
-        let resolved = cachedProfilesByBundleID[normalized]
-        lock.unlock()
-        return resolved
+        return lock.withLock {
+            cachedProfilesByBundleID[normalized]
+        }
     }
 
     /// Returns whether the bundle identifier represents a recognized or user-registered browser.
@@ -316,9 +313,9 @@ public final class BrowserDiscovery: @unchecked Sendable {
             return
         }
 
-        lock.lock()
-        customBundleIdentifiers.insert(normalized)
-        lock.unlock()
+        lock.withLock {
+            _ = customBundleIdentifiers.insert(normalized)
+        }
     }
 
     /// Replaces the set of custom browser bundle identifiers.
@@ -329,16 +326,15 @@ public final class BrowserDiscovery: @unchecked Sendable {
                 .filter { !$0.isEmpty }
         )
 
-        lock.lock()
-        customBundleIdentifiers = normalized
-        lock.unlock()
+        lock.withLock {
+            customBundleIdentifiers = normalized
+        }
     }
 
     private func isCustomBundleIdentifier(_ normalizedID: String) -> Bool {
-        lock.lock()
-        let contains = customBundleIdentifiers.contains(normalizedID)
-        lock.unlock()
-        return contains
+        lock.withLock {
+            customBundleIdentifiers.contains(normalizedID)
+        }
     }
 
     private static func defaultAppURLsProvider() -> [URL] {

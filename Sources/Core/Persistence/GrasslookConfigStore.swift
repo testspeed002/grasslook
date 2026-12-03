@@ -9,6 +9,38 @@ public enum BrowserEnforcementAction: String, CaseIterable, Codable, Sendable, E
     case closeTab
 }
 
+/// Controls whether interception blocks specific targets or allows only approved targets during focus sessions.
+public enum BlockingMode: String, CaseIterable, Codable, Sendable, Equatable {
+    case blocklist
+    case allowlistDuringFocus
+}
+
+/// Controls whether blocked browser tabs allow returning to the original URL from the shield page.
+public enum WebsiteShieldAccessPolicy: String, CaseIterable, Codable, Sendable, Equatable {
+    case allowContinue
+    case lockedByFocus
+    case lockedByCurfew
+
+    public var allowsContinue: Bool {
+        self == .allowContinue
+    }
+
+    public var lockedQueryValue: String? {
+        switch self {
+        case .allowContinue: return nil
+        case .lockedByFocus: return "focus"
+        case .lockedByCurfew: return "curfew"
+        }
+    }
+
+    /// Resolves the active website shield policy; curfew always overrides user preferences.
+    public static func resolve(blockWebsiteContinue: Bool, isCurfewActive: Bool) -> WebsiteShieldAccessPolicy {
+        if isCurfewActive { return .lockedByCurfew }
+        if blockWebsiteContinue { return .lockedByFocus }
+        return .allowContinue
+    }
+}
+
 /// Complete persisted configuration and transient state for Grasslook.
 public struct GrasslookConfig: Codable, Sendable, Equatable {
     public var schemaVersion: Int
@@ -24,11 +56,16 @@ public struct GrasslookConfig: Codable, Sendable, Equatable {
     public var customBrowserBundleIds: [String]
     public var browserEnforcementAction: BrowserEnforcementAction
     public var sendCmdWToNonScriptableBrowsers: Bool
+    public var blockWebsiteContinue: Bool
+    public var showMenuBarCountdown: Bool
     public var isSoundEnabled: Bool
     public var audioVolume: Float
     public var focusSchedule: FocusScheduleConfig
     public var breakGlassBudget: BreakGlassBudget
     public var activeCooldowns: [String: Date]
+    public var blockingMode: BlockingMode
+    public var allowedRules: [TargetRule]
+    public var focusSessionEndsAt: Date?
 
     /// Creates a configuration with default break intervals, friction rules, and focus schedule.
     public init(
@@ -45,11 +82,16 @@ public struct GrasslookConfig: Codable, Sendable, Equatable {
         customBrowserBundleIds: [String] = [],
         browserEnforcementAction: BrowserEnforcementAction = .redirectToShield,
         sendCmdWToNonScriptableBrowsers: Bool = false,
+        blockWebsiteContinue: Bool = false,
+        showMenuBarCountdown: Bool = true,
         isSoundEnabled: Bool = true,
         audioVolume: Float = 0.7,
         focusSchedule: FocusScheduleConfig = .default,
         breakGlassBudget: BreakGlassBudget = BreakGlassBudget(),
-        activeCooldowns: [String: Date] = [:]
+        activeCooldowns: [String: Date] = [:],
+        blockingMode: BlockingMode = .blocklist,
+        allowedRules: [TargetRule] = [],
+        focusSessionEndsAt: Date? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.microInterval = microInterval
@@ -64,11 +106,16 @@ public struct GrasslookConfig: Codable, Sendable, Equatable {
         self.customBrowserBundleIds = customBrowserBundleIds
         self.browserEnforcementAction = browserEnforcementAction
         self.sendCmdWToNonScriptableBrowsers = sendCmdWToNonScriptableBrowsers
+        self.blockWebsiteContinue = blockWebsiteContinue
+        self.showMenuBarCountdown = showMenuBarCountdown
         self.isSoundEnabled = isSoundEnabled
         self.audioVolume = audioVolume
         self.focusSchedule = focusSchedule
         self.breakGlassBudget = breakGlassBudget
         self.activeCooldowns = activeCooldowns
+        self.blockingMode = blockingMode
+        self.allowedRules = allowedRules
+        self.focusSessionEndsAt = focusSessionEndsAt
     }
 
     public init(from decoder: Decoder) throws {
@@ -86,11 +133,16 @@ public struct GrasslookConfig: Codable, Sendable, Equatable {
         self.customBrowserBundleIds = try container.decodeIfPresent([String].self, forKey: .customBrowserBundleIds) ?? []
         self.browserEnforcementAction = try container.decodeIfPresent(BrowserEnforcementAction.self, forKey: .browserEnforcementAction) ?? .redirectToShield
         self.sendCmdWToNonScriptableBrowsers = try container.decodeIfPresent(Bool.self, forKey: .sendCmdWToNonScriptableBrowsers) ?? false
+        self.blockWebsiteContinue = try container.decodeIfPresent(Bool.self, forKey: .blockWebsiteContinue) ?? false
+        self.showMenuBarCountdown = try container.decodeIfPresent(Bool.self, forKey: .showMenuBarCountdown) ?? true
         self.isSoundEnabled = try container.decodeIfPresent(Bool.self, forKey: .isSoundEnabled) ?? true
         self.audioVolume = try container.decodeIfPresent(Float.self, forKey: .audioVolume) ?? 0.7
         self.focusSchedule = try container.decodeIfPresent(FocusScheduleConfig.self, forKey: .focusSchedule) ?? .default
         self.breakGlassBudget = try container.decodeIfPresent(BreakGlassBudget.self, forKey: .breakGlassBudget) ?? BreakGlassBudget()
         self.activeCooldowns = try container.decodeIfPresent([String: Date].self, forKey: .activeCooldowns) ?? [:]
+        self.blockingMode = try container.decodeIfPresent(BlockingMode.self, forKey: .blockingMode) ?? .blocklist
+        self.allowedRules = try container.decodeIfPresent([TargetRule].self, forKey: .allowedRules) ?? []
+        self.focusSessionEndsAt = try container.decodeIfPresent(Date.self, forKey: .focusSessionEndsAt)
     }
 }
 
@@ -145,6 +197,9 @@ public final class GrasslookConfigStore: @unchecked Sendable {
         let now = dateProvider()
         config.activeCooldowns = config.activeCooldowns.filter { $0.value > now }
         config.breakGlassBudget.pruneExpired(before: now, config: config.focusSchedule, calendar: calendar)
+        if let endsAt = config.focusSessionEndsAt, endsAt <= now {
+            config.focusSessionEndsAt = nil
+        }
         return config
     }
 

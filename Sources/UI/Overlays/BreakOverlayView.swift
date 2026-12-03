@@ -4,18 +4,21 @@ import SwiftUI
 
 /// Full-screen break overlay with timer and guidance.
 public struct BreakOverlayView: View {
+    @ObservedObject public var scheduler: BreakScheduler
     public let type: BreakType
     public let duration: TimeInterval
     public let strictMode: Bool
     public let isDuskCueActive: Bool
     public let onSkip: () -> Void
     public let onPostpone: () -> Void
-    public let onComplete: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ScaledMetric(relativeTo: .largeTitle) private var timerFontSize: CGFloat = 38
     @State private var viewOpacity: Double = 0.0
-    @State private var secondsRemaining: TimeInterval
-    @State private var countdownTask: Task<Void, Never>?
+
+    private var secondsRemaining: TimeInterval {
+        max(0, scheduler.currentBreakSecondsRemaining)
+    }
 
     private var progress: Double {
         guard duration > 0 else { return 1.0 }
@@ -43,23 +46,21 @@ public struct BreakOverlayView: View {
 
     /// Creates a break overlay view.
     public init(
+        scheduler: BreakScheduler,
         type: BreakType,
         duration: TimeInterval,
-        secondsRemaining: TimeInterval? = nil,
         strictMode: Bool = false,
         isDuskCueActive: Bool = false,
         onSkip: @escaping () -> Void,
-        onPostpone: @escaping () -> Void,
-        onComplete: @escaping () -> Void
+        onPostpone: @escaping () -> Void
     ) {
+        self.scheduler = scheduler
         self.type = type
         self.duration = duration
         self.strictMode = strictMode
         self.isDuskCueActive = isDuskCueActive
         self.onSkip = onSkip
         self.onPostpone = onPostpone
-        self.onComplete = onComplete
-        _secondsRemaining = State(initialValue: secondsRemaining ?? duration)
     }
 
     public var body: some View {
@@ -79,6 +80,7 @@ public struct BreakOverlayView: View {
                         HStack(spacing: 6) {
                             Image(systemName: "moon.stars.fill")
                                 .font(.caption)
+                                .accessibilityHidden(true)
                             Text(context.date, style: .time)
                                 .font(.caption.monospacedDigit())
                         }
@@ -95,6 +97,7 @@ public struct BreakOverlayView: View {
                         Image(systemName: type.sfSymbol)
                             .foregroundStyle(accentColor)
                             .font(.title2)
+                            .accessibilityHidden(true)
                         Text(type.title)
                             .font(.title.weight(.semibold))
                             .foregroundStyle(.primary)
@@ -121,7 +124,7 @@ public struct BreakOverlayView: View {
 
                     VStack(spacing: 4) {
                         Text(formattedTime(secondsRemaining))
-                            .font(.system(size: 38, weight: .bold, design: .rounded).monospacedDigit())
+                            .font(.system(size: timerFontSize, weight: .bold, design: .rounded).monospacedDigit())
                             .foregroundStyle(.primary)
                             .contentTransition(reduceMotion ? .identity : .numericText())
 
@@ -156,6 +159,7 @@ public struct BreakOverlayView: View {
                     Button(action: onPostpone) {
                         HStack(spacing: 6) {
                             Image(systemName: "clock.arrow.circlepath")
+                                .accessibilityHidden(true)
                             Text("Postpone 5m")
                         }
                         .frame(width: 150)
@@ -178,45 +182,11 @@ public struct BreakOverlayView: View {
         }
         .opacity(viewOpacity)
         .onAppear {
-            startCountdown()
-        }
-        .onDisappear {
-            countdownTask?.cancel()
-        }
-    }
-
-    private func startCountdown() {
-        guard !reduceMotion else {
-            viewOpacity = 1.0
-            runTimerLoop()
-            return
-        }
-
-        withAnimation(.easeInOut(duration: 0.6)) {
-            viewOpacity = 1.0
-        }
-
-        runTimerLoop()
-    }
-
-    private func runTimerLoop() {
-        countdownTask?.cancel()
-        countdownTask = Task { @MainActor in
-            while secondsRemaining > 0 {
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
-                guard !Task.isCancelled else { return }
-
-                if reduceMotion {
-                    secondsRemaining = max(0, secondsRemaining - 1)
-                } else {
-                    withAnimation(.linear(duration: 1.0)) {
-                        secondsRemaining = max(0, secondsRemaining - 1)
-                    }
-                }
-
-                if secondsRemaining == 0 {
-                    onComplete()
-                    break
+            if reduceMotion {
+                viewOpacity = 1.0
+            } else {
+                withAnimation(.easeInOut(duration: 0.6)) {
+                    viewOpacity = 1.0
                 }
             }
         }

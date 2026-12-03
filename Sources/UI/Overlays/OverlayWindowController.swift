@@ -34,19 +34,18 @@ public final class OverlayWindowController: ObservableObject {
 
     /// Shows a break overlay on all connected screens.
     public func presentBreakOverlay(
+        scheduler: BreakScheduler,
         type: BreakType,
         duration: TimeInterval,
-        secondsRemaining: TimeInterval,
         strictMode: Bool = false,
         isDuskCueActive: Bool = false,
         onSkip: @escaping () -> Void,
-        onPostpone: @escaping () -> Void,
-        onComplete: @escaping () -> Void
+        onPostpone: @escaping () -> Void
     ) {
         let view = BreakOverlayView(
+            scheduler: scheduler,
             type: type,
             duration: duration,
-            secondsRemaining: secondsRemaining,
             strictMode: strictMode,
             isDuskCueActive: isDuskCueActive,
             onSkip: { [weak self] in
@@ -56,10 +55,6 @@ public final class OverlayWindowController: ObservableObject {
             onPostpone: { [weak self] in
                 self?.dismissOverlays()
                 onPostpone()
-            },
-            onComplete: { [weak self] in
-                self?.dismissOverlays()
-                onComplete()
             }
         )
 
@@ -75,6 +70,7 @@ public final class OverlayWindowController: ObservableObject {
         focusPhase: FocusPhase = .daytime,
         isStrictCurfew: Bool = false,
         isDuskCueActive: Bool = false,
+        isFocusLocked: Bool = false,
         canUseBreakGlass: Bool = false,
         breakGlassWaitSeconds: TimeInterval = 30.0,
         breakGlassMinNoteLength: Int = 4,
@@ -97,6 +93,7 @@ public final class OverlayWindowController: ObservableObject {
             focusPhase: focusPhase,
             isStrictCurfew: isStrictCurfew,
             isDuskCueActive: isDuskCueActive,
+            isFocusLocked: isFocusLocked,
             canUseBreakGlass: canUseBreakGlass,
             breakGlassWaitSeconds: breakGlassWaitSeconds,
             breakGlassMinNoteLength: breakGlassMinNoteLength,

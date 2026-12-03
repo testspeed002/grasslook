@@ -122,6 +122,32 @@ public struct FocusScheduleConfig: Codable, Sendable, Equatable {
         return .daytime
     }
 
+    /// Returns true whenever curfew is enabled and active at `date`, regardless of strictness level.
+    public func isCurfewActive(at date: Date, calendar: Calendar = .current) -> Bool {
+        isEnabled && phase(at: date, calendar: calendar) == .curfew
+    }
+
+    /// Returns the upcoming wall-clock end `Date` of the active curfew window, or `nil` if curfew is inactive.
+    public func nextCurfewEnd(after date: Date, calendar: Calendar = .current) -> Date? {
+        guard isCurfewActive(at: date, calendar: calendar) else {
+            return nil
+        }
+
+        let minutes = Self.minutesFromMidnight(for: date, calendar: calendar)
+        let targetDay: Date
+        if minutes < curfewEnd.minutesFromMidnight {
+            targetDay = date
+        } else {
+            targetDay = calendar.date(byAdding: .day, value: 1, to: date) ?? date
+        }
+
+        var components = calendar.dateComponents([.year, .month, .day], from: targetDay)
+        components.hour = curfewEnd.hour
+        components.minute = curfewEnd.minute
+        components.second = 0
+        return calendar.date(from: components)
+    }
+
     /// Returns true when strict curfew enforcement is currently active.
     public func isStrictCurfewActive(at date: Date, calendar: Calendar = .current) -> Bool {
         isEnabled && strictness == .curfewStrict && phase(at: date, calendar: calendar) == .curfew
