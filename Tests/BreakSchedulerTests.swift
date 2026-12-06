@@ -313,7 +313,7 @@ final class BreakSchedulerTests: XCTestCase {
         XCTAssertEqual(warningCalls.count, 2)
     }
 
-    func testLongBreakIdleAndMeetingDoNotInterruptActiveBreak() {
+    func testLongBreakIdleDoesNotPauseButMeetingInterruptsActiveBreak() {
         let mockIdle = MockIdleSensor(currentIdleSeconds: 0)
         let mockMeeting = MockPresentationSensor(isMeetingActive: false)
         let scheduler = BreakScheduler(
@@ -328,8 +328,12 @@ final class BreakSchedulerTests: XCTestCase {
         )
 
         var completedBreaks: [BreakType] = []
+        var interruptedCount = 0
         scheduler.onBreakCompleted = { type in
             completedBreaks.append(type)
+        }
+        scheduler.onBreakInterrupted = {
+            interruptedCount += 1
         }
 
         // Complete two micro breaks to reach the natural hourly long break.
@@ -340,18 +344,24 @@ final class BreakSchedulerTests: XCTestCase {
         scheduler.tick(delta: 1200.0)
         XCTAssertEqual(scheduler.state, .inBreak(type: .long, secondsRemaining: 300.0))
 
-        // Stepping away for > idleThreshold (or entering a meeting) during an active break must not pause it.
+        // Stepping away for > idleThreshold during an active break keeps the break running.
         mockIdle.currentIdleSeconds = 200.0
-        mockMeeting.isMeetingActive = true
         scheduler.tick(delta: 100.0)
         XCTAssertEqual(scheduler.state, .inBreak(type: .long, secondsRemaining: 200.0))
         XCTAssertEqual(scheduler.currentBreakSecondsRemaining, 200.0)
 
-        // Break completes normally and resets both intervals instead of restarting a second long break.
-        scheduler.tick(delta: 200.0)
-        XCTAssertEqual(completedBreaks, [.micro, .micro, .long])
-        XCTAssertEqual(scheduler.secondsUntilNextLong, 3600.0)
-        XCTAssertEqual(scheduler.secondsUntilNextMicro, 1200.0)
+        // Entering a meeting/presentation mid-break immediately pauses and dismisses it.
+        mockIdle.currentIdleSeconds = 0
+        mockMeeting.isMeetingActive = true
+        scheduler.tick(delta: 1.0)
+        XCTAssertEqual(scheduler.state, .paused(reason: .presentationOrVideoCall))
+        XCTAssertEqual(scheduler.currentBreakSecondsRemaining, 0.0)
+        XCTAssertEqual(interruptedCount, 1)
+        XCTAssertEqual(completedBreaks, [.micro, .micro])
+
+        // Leaving the meeting resumes counting down cleanly.
+        mockMeeting.isMeetingActive = false
+        scheduler.tick(delta: 1.0)
         XCTAssertEqual(scheduler.state, .countingDown(secondsRemaining: 1200.0, nextType: .micro))
     }
 

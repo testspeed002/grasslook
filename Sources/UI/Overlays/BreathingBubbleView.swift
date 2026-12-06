@@ -1,8 +1,8 @@
-// Breathing delay and curfew break-glass overlay for blocked apps and websites.
+// Breathing delay and curfew break-glass card for blocked apps and websites.
 
 import SwiftUI
 
-/// Breathing delay view for blocked apps and websites.
+/// Breathing delay card for blocked apps and websites.
 public struct BreathingBubbleView: View {
     public let appName: String
     public let domainName: String?
@@ -20,47 +20,9 @@ public struct BreathingBubbleView: View {
     public let onCloseApp: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @ScaledMetric(relativeTo: .largeTitle) private var breathIconSize: CGFloat = 32
+    @State private var session: OverlaySession
     @State private var viewOpacity: Double = 0.0
-    @State private var phase: BreathingPhase = .inhale
-    @State private var scale: CGFloat = 0.85
-    @State private var timeRemaining: TimeInterval
-    @State private var isBreathingComplete: Bool = false
-    @State private var breathTask: Task<Void, Never>?
-
-    @State private var isBreakGlassExpanded: Bool = false
-    @State private var breakGlassSecondsRemaining: TimeInterval
-    @State private var breakGlassNote: String = ""
-    @State private var breakGlassTask: Task<Void, Never>?
-
-    private enum BreathingPhase {
-        case ready
-        case inhale
-        case hold
-        case exhale
-        case complete
-
-        var text: String {
-            switch self {
-            case .ready: return "Get ready..."
-            case .inhale: return "Inhale"
-            case .hold: return "Hold"
-            case .exhale: return "Exhale"
-            case .complete: return "Ready"
-            }
-        }
-
-        var sfSymbol: String {
-            switch self {
-            case .ready: return "leaf.fill"
-            case .inhale: return "wind"
-            case .hold: return "circle.dotted.and.circle"
-            case .exhale: return "lungs.fill"
-            case .complete: return "checkmark.circle.fill"
-            }
-        }
-    }
 
     private var usesDuskStyling: Bool {
         isDuskCueActive || focusPhase == .windDown || focusPhase == .curfew
@@ -105,12 +67,20 @@ public struct BreathingBubbleView: View {
         domainName != nil ? "Close Tab" : "Close App"
     }
 
-    private var trimmedBreakGlassNote: String {
-        breakGlassNote.trimmingCharacters(in: .whitespacesAndNewlines)
+    private var breathSymbol: String {
+        if session.isBreathingComplete {
+            return "checkmark.circle.fill"
+        }
+        switch session.breathPhase {
+        case "Hold": return "circle.dotted.and.circle"
+        case "Exhale": return "lungs.fill"
+        default: return "wind"
+        }
     }
 
-    private var canSubmitBreakGlass: Bool {
-        breakGlassSecondsRemaining <= 0 && trimmedBreakGlassNote.count >= breakGlassMinNoteLength
+    private var continueButtonLabel: String {
+        let mins = max(1, Int((cooldownDuration / 60).rounded()))
+        return session.isBreathingComplete ? "Continue, pause again in \(mins)m" : "Continue"
     }
 
     /// Creates a breathing delay overlay view.
@@ -128,7 +98,8 @@ public struct BreathingBubbleView: View {
         breakGlassMinNoteLength: Int = 4,
         onProceed: @escaping () -> Void,
         onBreakGlass: ((String) -> Bool)? = nil,
-        onCloseApp: @escaping () -> Void
+        onCloseApp: @escaping () -> Void,
+        session: OverlaySession? = nil
     ) {
         self.appName = appName
         self.domainName = domainName
@@ -144,352 +115,184 @@ public struct BreathingBubbleView: View {
         self.onProceed = onProceed
         self.onBreakGlass = onBreakGlass
         self.onCloseApp = onCloseApp
-        _timeRemaining = State(initialValue: max(1.0, duration))
-        _breakGlassSecondsRemaining = State(initialValue: max(0.0, breakGlassWaitSeconds))
+        _session = State(
+            initialValue: session ?? OverlaySession(
+                duration: duration,
+                breakGlassWaitSeconds: breakGlassWaitSeconds
+            )
+        )
     }
 
     public var body: some View {
-        ZStack {
-            VisualEffectBackgroundView(material: .hudWindow, blendingMode: .behindWindow)
-                .ignoresSafeArea()
-
+        VStack(spacing: ForestTheme.Spacing.l) {
             if usesDuskStyling {
-                ForestTheme.duskScrim
-                    .opacity(reduceTransparency ? 0.45 : 0.30)
-                    .ignoresSafeArea()
+                HStack(spacing: ForestTheme.Spacing.xs) {
+                    Image(systemName: "moon.stars.fill")
+                        .font(.caption)
+                        .accessibilityHidden(true)
+                    Text(focusPhase == .curfew ? "Curfew" : (focusPhase == .windDown ? "Wind-Down" : "Evening Dusk"))
+                        .font(.caption.weight(.medium))
+                }
+                .foregroundStyle(secondaryTextColor)
+                .padding(.horizontal, ForestTheme.Spacing.m)
+                .padding(.vertical, ForestTheme.Spacing.xs)
+                .background(ForestTheme.adaptiveDuskButtonFill)
+                .clipShape(Capsule())
+                .accessibilityElement(children: .combine)
             }
 
-            VStack(spacing: 24) {
-                if usesDuskStyling {
-                    TimelineView(.periodic(from: .now, by: 15)) { context in
-                        HStack(spacing: 6) {
-                            Image(systemName: "moon.stars.fill")
-                                .font(.caption)
-                                .accessibilityHidden(true)
-                            Text(context.date, style: .time)
-                                .font(.caption.monospacedDigit())
-                            if focusPhase == .curfew {
-                                Text("Curfew")
-                                    .font(.caption.weight(.medium))
-                            } else if focusPhase == .windDown {
-                                Text("Wind-Down")
-                                    .font(.caption.weight(.medium))
-                            }
-                        }
-                        .foregroundStyle(secondaryTextColor)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 5)
-                        .background(ForestTheme.adaptiveDuskButtonFill)
-                        .clipShape(Capsule())
-                    }
+            VStack(spacing: ForestTheme.Spacing.xs) {
+                HStack(spacing: ForestTheme.Spacing.s) {
+                    Image(systemName: "shield.lefthalf.filled")
+                        .foregroundStyle(accentColor)
+                        .font(.title2)
+                        .accessibilityHidden(true)
+                    Text(targetDisplayTitle)
+                        .font(.title2.weight(.medium))
+                        .foregroundStyle(.primary)
                 }
+                Text("Take a breath before continuing.")
+                    .font(.subheadline)
+                    .foregroundStyle(secondaryTextColor)
+            }
+            .accessibilityElement(children: .combine)
 
-                VStack(spacing: 6) {
-                    HStack(spacing: 8) {
-                        Image(systemName: "shield.lefthalf.filled")
-                            .foregroundStyle(accentColor)
-                            .font(.title2)
-                            .accessibilityHidden(true)
-                        Text(targetDisplayTitle)
-                            .font(.title2.weight(.medium))
-                            .foregroundStyle(.primary)
-                    }
-                    Text("Take a breath before continuing.")
-                        .font(.subheadline)
-                        .foregroundStyle(secondaryTextColor)
-                }
+            ZStack {
+                Circle()
+                    .fill(bubbleFillGradient)
+                    .frame(width: 210, height: 210)
+                    .scaleEffect(reduceMotion ? 1.0 : session.breathScale)
 
-                ZStack {
-                    Circle()
-                        .fill(bubbleFillGradient)
-                        .frame(width: 220, height: 220)
-                        .scaleEffect(reduceMotion ? 1.0 : scale)
-
-                    Circle()
-                        .strokeBorder(
-                            phase == .hold ? accentColor.opacity(0.85) : secondaryAccentColor.opacity(0.55),
-                            lineWidth: 3
-                        )
-                        .frame(width: 164, height: 164)
-                        .scaleEffect(reduceMotion ? 1.0 : scale)
-
-                    VStack(spacing: 8) {
-                        Image(systemName: isBreathingComplete ? "checkmark.circle.fill" : phase.sfSymbol)
-                            .font(.system(size: breathIconSize))
-                            .foregroundStyle(isBreathingComplete ? accentColor : (phase == .hold ? secondaryTextColor : .primary))
-                            .accessibilityHidden(true)
-
-                        Text(isBreathingComplete ? "Ready" : phase.text)
-                            .font(.headline.weight(.semibold))
-                            .contentTransition(reduceMotion ? .identity : .numericText())
-
-                        if !isBreathingComplete {
-                            Text("\(Int(ceil(timeRemaining)))s")
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(secondaryTextColor)
-                        }
-                    }
-                }
-                .frame(height: 224)
-
-                VStack(spacing: 12) {
-                    Text(
-                        isStrictCurfew
-                            ? "Curfew is active. Rest comes first."
-                            : (isFocusLocked ? "This app isn't on your Focus allowlist." : "Do you still want to open this?")
+                Circle()
+                    .strokeBorder(
+                        session.breathPhase == "Hold" ? accentColor.opacity(0.85) : secondaryAccentColor.opacity(0.55),
+                        lineWidth: 3
                     )
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
+                    .frame(width: 158, height: 158)
+                    .scaleEffect(reduceMotion ? 1.0 : session.breathScale)
 
-                    Button(action: onCloseApp) {
-                        HStack(spacing: 8) {
-                            Image(systemName: "leaf.fill")
-                                .accessibilityHidden(true)
-                            Text(closeActionLabel)
-                                .fontWeight(.semibold)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
-                        .background(primaryActionGradient)
-                        .foregroundStyle(.white)
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .shadow(color: (usesDuskStyling ? accentColor : ForestTheme.forest).opacity(0.3), radius: 6, y: 3)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(domainName != nil ? "Close tab" : "Close application")
-                    .accessibilityInputLabels([closeActionLabel, domainName != nil ? "Close tab" : "Close application"])
-
-                    if isStrictCurfew {
-                        curfewControls
-                    } else if isFocusLocked {
-                        Text("Focus Session is active. Stay on track.")
-                            .font(.callout)
-                            .multilineTextAlignment(.center)
-                            .foregroundStyle(.secondary)
-                            .padding(.top, 4)
-                    } else {
-                        Button(action: onProceed) {
-                            HStack(spacing: 6) {
-                                Image(systemName: isBreathingComplete ? "arrow.forward.circle" : "lock.fill")
-                                    .accessibilityHidden(true)
-                                Text(isBreathingComplete ? "Continue (\(formattedCooldown(cooldownDuration)))" : "Continue")
-                                    .font(.subheadline.weight(isBreathingComplete ? .medium : .regular))
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 10)
-                            .background(isBreathingComplete ? continueButtonFill : Color.primary.opacity(0.06))
-                            .foregroundStyle(isBreathingComplete ? continueButtonText : .secondary)
-                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(!isBreathingComplete)
-                        .opacity(isBreathingComplete ? 1.0 : 0.65)
-                        .animation(reduceMotion ? nil : .easeInOut(duration: 0.3), value: isBreathingComplete)
-                        .accessibilityLabel(
-                            isBreathingComplete
-                                ? "Continue for \(formattedCooldown(cooldownDuration))"
-                                : "Locked until breathing exercise finishes"
+                VStack(spacing: ForestTheme.Spacing.s) {
+                    Image(systemName: breathSymbol)
+                        .font(.system(size: breathIconSize))
+                        .foregroundStyle(
+                            session.isBreathingComplete
+                                ? accentColor
+                                : (session.breathPhase == "Hold" ? secondaryTextColor : .primary)
                         )
-                        .accessibilityInputLabels(["Continue", "Continue for \(formattedCooldown(cooldownDuration))"])
-                    }
-                }
-                .frame(maxWidth: 360)
-            }
-            .padding(36)
-            .background {
-                if reduceTransparency {
-                    RoundedRectangle(cornerRadius: 24, style: .continuous)
-                        .fill(Color(nsColor: .windowBackgroundColor))
-                        .shadow(color: .black.opacity(0.2), radius: 30, y: 15)
-                } else {
-                    RoundedRectangle(cornerRadius: 24, style: .continuous)
-                        .fill(.regularMaterial)
-                        .shadow(color: .black.opacity(0.2), radius: 30, y: 15)
-                }
-            }
-            .frame(maxWidth: 480)
-        }
-        .opacity(viewOpacity)
-        .onAppear {
-            startBreathingCycle()
-        }
-        .onDisappear {
-            breathTask?.cancel()
-            breakGlassTask?.cancel()
-        }
-    }
+                        .contentTransition(.symbolEffect(.replace))
+                        .accessibilityHidden(true)
 
-    @ViewBuilder
-    private var curfewControls: some View {
-        if canUseBreakGlass {
-            if isBreakGlassExpanded {
-                VStack(alignment: .leading, spacing: 10) {
-                    if breakGlassSecondsRemaining > 0 {
-                        Text("Break-glass available in \(Int(ceil(breakGlassSecondsRemaining)))s")
+                    Text(session.isBreathingComplete ? "Ready" : session.breathPhase)
+                        .font(.headline.weight(.semibold))
+                        .contentTransition(reduceMotion ? .identity : .numericText())
+
+                    if !session.isBreathingComplete {
+                        Text("\(Int(ceil(session.timeRemaining)))s")
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(secondaryTextColor)
-                    } else {
-                        Text("Write a short intention note to unlock one pass:")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-
-                    TextField("Why do you need access right now?", text: $breakGlassNote)
-                        .textFieldStyle(.roundedBorder)
-
-                    HStack {
-                        Text("Minimum \(breakGlassMinNoteLength) characters")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        Button("Use Break-Glass Pass") {
-                            _ = onBreakGlass?(trimmedBreakGlassNote)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
-                        .disabled(!canSubmitBreakGlass)
+                            .contentTransition(reduceMotion ? .identity : .numericText())
                     }
                 }
-                .padding(12)
-                .background(Color.primary.opacity(0.06))
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-            } else {
-                Button {
-                    expandBreakGlass()
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "key.fill")
+            }
+            .frame(height: 214)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(
+                session.isBreathingComplete
+                    ? "Breathing exercise complete. Ready to continue."
+                    : "\(session.breathPhase), \(Int(ceil(session.timeRemaining))) seconds remaining"
+            )
+
+            VStack(spacing: ForestTheme.Spacing.m) {
+                Text(
+                    isStrictCurfew
+                        ? "Curfew is active. Rest comes first."
+                        : (isFocusLocked ? "This app isn't on your Focus allowlist." : "Do you still want to open this?")
+                )
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+
+                Button(action: onCloseApp) {
+                    HStack(spacing: ForestTheme.Spacing.s) {
+                        Image(systemName: "leaf.fill")
                             .accessibilityHidden(true)
-                        Text("Emergency Break-Glass")
-                            .font(.subheadline)
+                        Text(closeActionLabel)
+                            .fontWeight(.semibold)
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 10)
-                    .background(Color.primary.opacity(0.08))
-                    .foregroundStyle(.primary)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .padding(.vertical, ForestTheme.Spacing.m)
+                    .background(primaryActionGradient)
+                    .foregroundStyle(.white)
+                    .clipShape(RoundedRectangle(cornerRadius: ForestTheme.Radius.m, style: .continuous))
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(domainName != nil ? "Close tab" : "Close application")
+                .accessibilityInputLabels([closeActionLabel, domainName != nil ? "Close tab" : "Close application"])
+
+                if isStrictCurfew {
+                    BreakGlassSection(
+                        session: session,
+                        canUseBreakGlass: canUseBreakGlass,
+                        minNoteLength: breakGlassMinNoteLength,
+                        usesDuskStyling: usesDuskStyling,
+                        onBreakGlass: onBreakGlass
+                    )
+                } else if isFocusLocked {
+                    Text("Focus Session is active. Stay on track.")
+                        .font(.callout)
+                        .multilineTextAlignment(.center)
+                        .foregroundStyle(.secondary)
+                        .padding(.top, ForestTheme.Spacing.xs)
+                } else {
+                    Button(action: onProceed) {
+                        HStack(spacing: ForestTheme.Spacing.xs) {
+                            Image(systemName: session.isBreathingComplete ? "arrow.forward.circle" : "lock.fill")
+                                .contentTransition(.symbolEffect(.replace))
+                                .accessibilityHidden(true)
+                            Text(continueButtonLabel)
+                                .font(.subheadline.weight(session.isBreathingComplete ? .medium : .regular))
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, ForestTheme.Spacing.s)
+                        .background(session.isBreathingComplete ? continueButtonFill : Color.primary.opacity(0.06))
+                        .foregroundStyle(session.isBreathingComplete ? continueButtonText : .secondary)
+                        .clipShape(RoundedRectangle(cornerRadius: ForestTheme.Radius.m, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!session.isBreathingComplete)
+                    .opacity(session.isBreathingComplete ? 1.0 : 0.65)
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: session.isBreathingComplete)
+                    .accessibilityLabel(
+                        session.isBreathingComplete
+                            ? continueButtonLabel
+                            : "Locked until breathing exercise finishes"
+                    )
+                    .accessibilityInputLabels(["Continue", continueButtonLabel])
+                }
             }
-        } else {
-            Text("Break-glass passes used for tonight. Access resets when curfew ends.")
-                .font(.caption)
-                .multilineTextAlignment(.center)
-                .foregroundStyle(.secondary)
-                .padding(.top, 4)
+            .frame(maxWidth: 360)
+            .accessibilityElement(children: .contain)
         }
-    }
-
-    private func expandBreakGlass() {
-        isBreakGlassExpanded = true
-        breakGlassTask?.cancel()
-        breakGlassSecondsRemaining = max(0.0, breakGlassWaitSeconds)
-        guard breakGlassSecondsRemaining > 0 else { return }
-
-        breakGlassTask = Task { @MainActor in
-            while breakGlassSecondsRemaining > 0 && !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
-                guard !Task.isCancelled else { return }
-                breakGlassSecondsRemaining = max(0, breakGlassSecondsRemaining - 1)
-            }
-        }
-    }
-
-    private func startBreathingCycle() {
-        breathTask?.cancel()
-        let total = max(1.0, duration)
-        timeRemaining = total
-        isBreathingComplete = false
-        scale = reduceMotion ? 1.0 : 0.85
-
-        if reduceMotion {
-            viewOpacity = 1.0
-        } else {
-            withAnimation(.easeInOut(duration: 1.0)) {
-                viewOpacity = 1.0
-            }
-        }
-
-        breathTask = Task { @MainActor in
-            if !reduceMotion {
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
-                guard !Task.isCancelled else { return }
-            }
-
-            let inhaleTime = total * (4.0 / 12.0)
-            let holdTime = total * (4.0 / 12.0)
-            let exhaleTime = max(0.0, total - inhaleTime - holdTime)
-
-            await runPhase(.inhale, duration: inhaleTime, targetScale: 1.25)
-            guard !Task.isCancelled else { return }
-
-            await runPhase(.hold, duration: holdTime, targetScale: 1.28, repeatPulse: true)
-            guard !Task.isCancelled else { return }
-
-            await runPhase(.exhale, duration: exhaleTime, targetScale: 0.85)
-            guard !Task.isCancelled else { return }
-
+        .padding(ForestTheme.Spacing.xl)
+        .frame(maxWidth: 480)
+        .grasslookFloatingGlass(
+            cornerRadius: ForestTheme.Radius.l,
+            tint: usesDuskStyling ? ForestTheme.duskAccent.opacity(0.14) : nil
+        )
+        .opacity(viewOpacity)
+        .accessibilityElement(children: .contain)
+        .onAppear {
+            session.start(reduceMotion: reduceMotion)
             if reduceMotion {
-                phase = .complete
-                isBreathingComplete = true
-                scale = 1.0
-                timeRemaining = 0
+                viewOpacity = 1.0
             } else {
-                withAnimation(.spring(response: 0.4, dampingFraction: 0.7)) {
-                    phase = .complete
-                    isBreathingComplete = true
-                    scale = 1.0
-                    timeRemaining = 0
+                withAnimation(.easeInOut(duration: 0.35)) {
+                    viewOpacity = 1.0
                 }
             }
         }
-    }
-
-    private func runPhase(
-        _ targetPhase: BreathingPhase,
-        duration phaseDuration: TimeInterval,
-        targetScale: CGFloat,
-        repeatPulse: Bool = false
-    ) async {
-        guard phaseDuration > 0, !Task.isCancelled else { return }
-        phase = targetPhase
-
-        if !reduceMotion {
-            if repeatPulse {
-                withAnimation(.easeInOut(duration: max(0.5, phaseDuration * 0.5)).repeatForever(autoreverses: true)) {
-                    scale = targetScale
-                }
-            } else {
-                withAnimation(.easeInOut(duration: phaseDuration)) {
-                    scale = targetScale
-                }
-            }
+        .onDisappear {
+            session.cancel()
         }
-
-        var remainingInPhase = phaseDuration
-        while remainingInPhase > 0 && !Task.isCancelled {
-            let step = min(1.0, remainingInPhase)
-            let nanos = UInt64((step * 1_000_000_000).rounded())
-            try? await Task.sleep(nanoseconds: nanos)
-            guard !Task.isCancelled else { return }
-            remainingInPhase -= step
-            timeRemaining = max(0, timeRemaining - step)
-        }
-    }
-
-    private func formattedCooldown(_ seconds: TimeInterval) -> String {
-        if seconds >= 3600 {
-            let hours = Int(seconds / 3600)
-            let mins = Int((seconds.truncatingRemainder(dividingBy: 3600) / 60).rounded())
-            if mins > 0 {
-                return "\(hours) hr \(mins) min"
-            }
-            return "\(hours) hr"
-        }
-        if seconds >= 60 {
-            let minutes = max(1, Int((seconds / 60).rounded()))
-            return "\(minutes) min"
-        }
-        return "\(max(1, Int(seconds.rounded())))s"
     }
 }

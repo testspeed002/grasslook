@@ -8,6 +8,8 @@ public final class AnalyticsManager: ObservableObject {
     @Published public private(set) var distractionsAvoided: Int = 0
     @Published public private(set) var distractionsContinued: Int = 0
     @Published public private(set) var totalMindfulSeconds: TimeInterval = 0
+    @Published public private(set) var totalBreakSeconds: TimeInterval = 0
+    @Published public private(set) var totalDelayWaitSeconds: TimeInterval = 0
 
     private let userDefaults: UserDefaults
 
@@ -17,6 +19,8 @@ public final class AnalyticsManager: ObservableObject {
         static let distractionsAvoided = "grasslook.stats.distractionsAvoided"
         static let distractionsContinued = "grasslook.stats.distractionsContinued"
         static let mindfulSeconds = "grasslook.stats.mindfulSeconds"
+        static let breakSeconds = "grasslook.stats.breakSeconds"
+        static let delayWaitSeconds = "grasslook.stats.delayWaitSeconds"
     }
 
     public init(userDefaults: UserDefaults = .standard) {
@@ -26,6 +30,7 @@ public final class AnalyticsManager: ObservableObject {
 
     public func recordBreakTaken(type: BreakType, duration: TimeInterval) {
         breaksTaken += 1
+        totalBreakSeconds += duration
         totalMindfulSeconds += duration
         saveStats()
     }
@@ -37,12 +42,14 @@ public final class AnalyticsManager: ObservableObject {
 
     public func recordDistractionAvoided(delayDuration: TimeInterval) {
         distractionsAvoided += 1
+        totalDelayWaitSeconds += delayDuration
         totalMindfulSeconds += delayDuration
         saveStats()
     }
 
     public func recordDistractionContinued(delayDuration: TimeInterval) {
         distractionsContinued += 1
+        totalDelayWaitSeconds += delayDuration
         totalMindfulSeconds += delayDuration
         saveStats()
     }
@@ -53,11 +60,33 @@ public final class AnalyticsManager: ObservableObject {
         distractionsAvoided = 0
         distractionsContinued = 0
         totalMindfulSeconds = 0
+        totalBreakSeconds = 0
+        totalDelayWaitSeconds = 0
         saveStats()
     }
 
     public var mindfulMinutes: Int {
         Int(totalMindfulSeconds / 60.0)
+    }
+
+    public var breakRestMinutes: Int {
+        Int(totalBreakSeconds / 60.0)
+    }
+
+    public var hasBreakData: Bool {
+        breaksTaken + breaksSkipped > 0
+    }
+
+    public var hasDistractionData: Bool {
+        distractionsAvoided + distractionsContinued > 0
+    }
+
+    public var displayBreakComplianceRate: Double? {
+        hasBreakData ? breakComplianceRate : nil
+    }
+
+    public var displayFocusSuccessRate: Double? {
+        hasDistractionData ? focusSuccessRate : nil
     }
 
     public var breakComplianceRate: Double {
@@ -78,6 +107,8 @@ public final class AnalyticsManager: ObservableObject {
         distractionsAvoided = userDefaults.integer(forKey: Keys.distractionsAvoided)
         distractionsContinued = userDefaults.integer(forKey: Keys.distractionsContinued)
         totalMindfulSeconds = userDefaults.double(forKey: Keys.mindfulSeconds)
+        totalBreakSeconds = userDefaults.double(forKey: Keys.breakSeconds)
+        totalDelayWaitSeconds = userDefaults.double(forKey: Keys.delayWaitSeconds)
     }
 
     private func saveStats() {
@@ -86,5 +117,7 @@ public final class AnalyticsManager: ObservableObject {
         userDefaults.set(distractionsAvoided, forKey: Keys.distractionsAvoided)
         userDefaults.set(distractionsContinued, forKey: Keys.distractionsContinued)
         userDefaults.set(totalMindfulSeconds, forKey: Keys.mindfulSeconds)
+        userDefaults.set(totalBreakSeconds, forKey: Keys.breakSeconds)
+        userDefaults.set(totalDelayWaitSeconds, forKey: Keys.delayWaitSeconds)
     }
 }

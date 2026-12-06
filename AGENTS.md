@@ -12,7 +12,7 @@
 - **Language:** Swift 6+, SwiftUI, AppKit
 - **Project Generation:** XcodeGen (`project.yml` generates `Grasslook.xcodeproj`)
 - **Platform Target:** macOS 14.0+
-- **Persistence:** Local UserDefaults (no telemetry or remote accounts)
+- **Persistence:** Local JSON config (`~/Library/Application Support/Grasslook/config.json` via `GrasslookConfigStore`), local `UserDefaults` statistics counters, and Publik sign-in/usage telemetry (`Sources/Core/Publik/`, see `## publik API`).
 - **System APIs:**
   - `NSWorkspace.notificationCenter` for app activation lifecycle observation.
   - `Accessibility API` (`AXUIElement`) universal address bar inspection & AppleScript bridge.
@@ -20,13 +20,13 @@
   - `NSSound` for audio cues.
 
 ## How the repo works
-- `Sources/GrasslookApp/`: Application entry point (`@main`), `MenuBarExtra` lifecycle, and App Delegate.
-- `Sources/Core/Breaks/`: `BreakScheduler`, timer state machine (Micro breaks: 20s/20m; Long breaks: 5m/60m), idle/meeting pause sensors.
-- `Sources/Core/Friction/`: `AppInterceptionEngine`, `BrowserMonitor` (universal AX + AppleScript URL extractor), `CooldownManager`, target app/domain matchers.
-- `Sources/Core/Analytics/`: Local metrics (breaks taken vs skipped, distractions avoided, rest minutes).
-- `Sources/UI/Overlays/`: Multi-display full-screen `NSPanel` overlay controllers, breathing view (`BreathingBubbleView`), countdown timer HUD.
-- `Sources/UI/Settings/`: Settings window for configuring break intervals, targeted apps/websites, audio preferences, and viewing stats.
-- `Tests/`: Unit tests for timing models, pattern matchers, and view states.
+- `Sources/GrasslookApp/`: Application entry point (`@main`), `MenuBarExtra` lifecycle, `GrasslookStatus` / `GrasslookStatusStore`, `PermissionHealthMonitor`, `GrasslookMenuView`, `GrasslookCoordinator`, and App Delegate.
+- `Sources/Core/Breaks/`: `BreakScheduler`, deadline-driven timer state machine (Micro breaks: 20s/20m; Long breaks: 5m/60m), `FocusSchedule` wind-down and curfew rules.
+- `Sources/Core/Friction/`: `AppInterceptionEngine`, `BrowserMonitor` (universal AX + AppleScript URL extractor), `CooldownManager`, `InterceptionPolicy`, `InstalledAppsProvider`, target app/domain matchers.
+- `Sources/Core/Persistence/`, `Core/Publik/`, `Core/Sensors/`, `Core/System/`, `Core/Analytics/`: `GrasslookConfigStore`, `Publik` gate/telemetry, idle/presentation sensors, CLI and Login Item helpers, and local metrics.
+- `Sources/UI/Overlays/`: `OverlayWindowController`, `OverlaySession`, `BreakOverlayView`, `BreathingBubbleView`, `BreakGlassSection`, active-display `.floating` friction card, and opaque secondary break scrims.
+- `Sources/UI/Settings/`, `UI/Onboarding/`, `UI/Publik/`, `UI/Sensory/`, `UI/Theme/`: Consolidated 3-pane preferences (`Breaks & Sound`, `Focus & Delays`, `Stats & System`), first-run `OnboardingView`, `PublikGateWindowController`, audio/notification cues, `ForestTheme`, and `GlassSurface`.
+- `Tests/`: Unit, integration, and architecture/UX fitness tests (`GrasslookTests`, `UIFitnessTests`, timing, interception, browser discovery, and config persistence suites).
 
 ## Working rules
 

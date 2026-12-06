@@ -29,7 +29,6 @@ targets:
     info:
       path: Grasslook-Info.plist
       properties:
-        NSAppSleepDisabled: true
         NSSupportsSuddenTermination: false
         NSSupportsAutomaticTermination: false
     settings:
@@ -39,7 +38,6 @@ targets:
         MARKETING_VERSION: "1.0"
         CURRENT_PROJECT_VERSION: "1"
         INFOPLIST_KEY_LSUIElement: YES
-        INFOPLIST_KEY_NSAppSleepDisabled: YES
         INFOPLIST_KEY_NSSupportsSuddenTermination: NO
         INFOPLIST_KEY_NSSupportsAutomaticTermination: NO
         INFOPLIST_KEY_NSAccessibilityUsageDescription: "Grasslook requires Accessibility permissions to monitor frontmost browser tabs and distracting application switches."

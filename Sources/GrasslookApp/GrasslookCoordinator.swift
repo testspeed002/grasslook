@@ -33,6 +33,8 @@ public final class GrasslookCoordinator: ObservableObject {
     public let permissionChecker: BrowserPermissionChecker
     public let launchAtLogin: LaunchAtLoginManager
     public let notifications: PreBreakNotificationManager
+    public let statusStore: GrasslookStatusStore
+    public let permissionHealth: PermissionHealthMonitor
 
     private let dateProvider: @Sendable () -> Date
     private let logger = Logger(subsystem: "com.grasslook.app", category: "Coordinator")
@@ -50,6 +52,7 @@ public final class GrasslookCoordinator: ObservableObject {
         permissionChecker: BrowserPermissionChecker = BrowserPermissionChecker(),
         launchAtLogin: LaunchAtLoginManager? = nil,
         notifications: PreBreakNotificationManager? = nil,
+        permissionHealth: PermissionHealthMonitor? = nil,
         dateProvider: @escaping @Sendable () -> Date = { Date() }
     ) {
         let loadedConfig = configStore.load()
@@ -97,12 +100,19 @@ public final class GrasslookCoordinator: ObservableObject {
         let resolvedNotifications = notifications ?? PreBreakNotificationManager()
         resolvedNotifications.isSoundEnabled = loadedConfig.isSoundEnabled
         self.notifications = resolvedNotifications
-
+        let resolvedHealth = permissionHealth ?? PermissionHealthMonitor()
+        self.permissionHealth = resolvedHealth
+        let initialStatus = GrasslookStatus.resolve(
+            breakState: resolvedScheduler.state,
+            config: loadedConfig,
+            focusEndsAt: loadedConfig.focusSessionEndsAt,
+            now: dateProvider(),
+            health: resolvedHealth.health
+        )
+        self.statusStore = GrasslookStatusStore(initialStatus: initialStatus)
         if let endsAt = loadedConfig.focusSessionEndsAt {
             let remaining = endsAt.timeIntervalSince(dateProvider())
-            if remaining > 0 {
-                self.focusMinutesRemaining = Int(ceil(remaining / 60.0))
-            }
+            if remaining > 0 { self.focusMinutesRemaining = Int(ceil(remaining / 60.0)) }
         }
 
         browserDiscovery.setCustomBrowsers(Set(loadedConfig.customBrowserBundleIds))
@@ -137,6 +147,12 @@ public final class GrasslookCoordinator: ObservableObject {
         if isFocusSessionActive {
             scheduleFocusExpiry()
         }
+        refreshStatus()
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.permissionHealth.refreshNow()
+            self.refreshStatus()
+        }
     }
 
     /// Stops break scheduling, interception monitoring, and dismisses any open overlays.
@@ -147,6 +163,7 @@ public final class GrasslookCoordinator: ObservableObject {
         interception.stopMonitoring()
         notifications.clearPendingWarnings()
         overlays.dismissOverlays()
+        refreshStatus()
     }
 
     /// Mutates `config`, pushes updated fields to child services, and atomically persists to disk.
@@ -179,7 +196,40 @@ public final class GrasslookCoordinator: ObservableObject {
         notifications.isSoundEnabled = config.isSoundEnabled
 
         browserDiscovery.setCustomBrowsers(Set(config.customBrowserBundleIds))
+        refreshStatus()
     }
+
+    // MARK: - Status & Quick Controls
+
+    public func refreshStatus() {
+        let now = dateProvider()
+        if let endsAt = config.focusSessionEndsAt {
+            let remaining = endsAt.timeIntervalSince(now)
+            focusMinutesRemaining = remaining > 0 ? Int(ceil(remaining / 60.0)) : nil
+        } else {
+            focusMinutesRemaining = nil
+        }
+        let resolved = GrasslookStatus.resolve(
+            breakState: scheduler.state,
+            config: config,
+            focusEndsAt: config.focusSessionEndsAt,
+            now: now,
+            health: permissionHealth.health
+        )
+        statusStore.update(with: resolved)
+    }
+
+    public func setPopoverVisible(_ visible: Bool) {
+        statusStore.isPopoverVisible = visible
+        scheduler.highPrecisionActive = visible
+        if visible { refreshStatus() }
+    }
+
+    public func completeOnboarding() { updateConfig { $0.hasCompletedOnboarding = true } }
+    public func resetOnboarding() { updateConfig { $0.hasCompletedOnboarding = false } }
+    public func pauseBreaks(for duration: TimeInterval? = nil) { scheduler.pause(for: duration); refreshStatus() }
+    public func postponeNextBreak(by seconds: TimeInterval = 300.0) { scheduler.postponeBreak(by: seconds); refreshStatus() }
+    public func skipNextBreak() { scheduler.skipCurrentBreak(); refreshStatus() }
 
     // MARK: - Focus Schedule & Curfew
 
@@ -195,10 +245,7 @@ public final class GrasslookCoordinator: ObservableObject {
 
     /// Effective website shield access policy for blocked browser tabs.
     public var websiteShieldPolicy: WebsiteShieldAccessPolicy {
-        WebsiteShieldAccessPolicy.resolve(
-            blockWebsiteContinue: config.blockWebsiteContinue || isFocusSessionActive,
-            isCurfewActive: isCurfewActive
-        )
+        InterceptionPolicySnapshot.evaluate(config: config, at: dateProvider()).shieldPolicy
     }
 
     /// Whether a manual timed focus session is currently active.
@@ -213,14 +260,7 @@ public final class GrasslookCoordinator: ObservableObject {
 
     /// Upcoming unlock timestamp for locked website shields (curfew end takes precedence over focus session end).
     public var websiteShieldUnlockDate: Date? {
-        let now = dateProvider()
-        if config.focusSchedule.isCurfewActive(at: now) {
-            return config.focusSchedule.nextCurfewEnd(after: now)
-        }
-        if let endsAt = config.focusSessionEndsAt, endsAt > now {
-            return endsAt
-        }
-        return nil
+        InterceptionPolicySnapshot.evaluate(config: config, at: dateProvider()).unlockDate
     }
 
     /// Starts a timed manual focus session lasting at least 60 seconds and persists its end timestamp.
@@ -238,6 +278,7 @@ public final class GrasslookCoordinator: ObservableObject {
         config.focusSessionEndsAt = nil
         focusMinutesRemaining = nil
         persistConfig()
+        refreshStatus()
         objectWillChange.send()
     }
 
@@ -280,66 +321,51 @@ public final class GrasslookCoordinator: ObservableObject {
         focusExpiryTask = nil
 
         guard let endsAt = config.focusSessionEndsAt else {
-            focusMinutesRemaining = nil
+            refreshStatus()
             return
         }
-        let initialRemaining = endsAt.timeIntervalSince(dateProvider())
-        guard initialRemaining > 0 else {
+        let remaining = endsAt.timeIntervalSince(dateProvider())
+        guard remaining > 0 else {
             config.focusSessionEndsAt = nil
-            focusMinutesRemaining = nil
             persistConfig()
+            refreshStatus()
             objectWillChange.send()
             return
         }
 
-        focusMinutesRemaining = Int(ceil(initialRemaining / 60.0))
+        refreshStatus()
+        let cappedSeconds = min(remaining, 86_400 * 30)
+        let sleepNanos = UInt64(ceil(cappedSeconds * 1_000_000_000)) + 50_000_000
 
         focusExpiryTask = Task { @MainActor [weak self] in
-            while !Task.isCancelled {
-                guard let self = self, let currentEndsAt = self.config.focusSessionEndsAt else {
-                    return
-                }
-                let remaining = currentEndsAt.timeIntervalSince(self.dateProvider())
-                guard remaining > 0 else {
-                    self.config.focusSessionEndsAt = nil
-                    self.focusMinutesRemaining = nil
-                    self.focusExpiryTask = nil
-                    self.persistConfig()
-                    self.objectWillChange.send()
-                    return
-                }
-
-                self.focusMinutesRemaining = Int(ceil(remaining / 60.0))
-
-                let secondsPastMinute = remaining.truncatingRemainder(dividingBy: 60.0)
-                let stepSeconds: TimeInterval = secondsPastMinute > 0.001 ? secondsPastMinute : min(remaining, 60.0)
-                let cappedStep = min(stepSeconds, 86_400 * 30)
-                let sleepNanos = UInt64(ceil(cappedStep * 1_000_000_000)) + 50_000_000
-
-                do {
-                    try await Task.sleep(nanoseconds: sleepNanos)
-                } catch {
-                    return
-                }
+            do {
+                try await Task.sleep(nanoseconds: sleepNanos)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled, let self else { return }
+            if let currentEndsAt = self.config.focusSessionEndsAt,
+               currentEndsAt.timeIntervalSince(self.dateProvider()) <= 0 {
+                self.config.focusSessionEndsAt = nil
+                self.focusExpiryTask = nil
+                self.persistConfig()
+                self.refreshStatus()
+                self.objectWillChange.send()
+            } else {
+                self.scheduleFocusExpiry()
             }
         }
     }
 
     private func setupBindings() {
-        scheduler.onPreBreakWarning = { [weak self] type, leadSeconds in
-            self?.notifications.postPreBreakWarning(for: type, leadSeconds: leadSeconds)
-        }
-
-        notifications.onSnoozeRequested = { [weak self] in
-            self?.scheduler.postponeBreak(by: 300.0)
-        }
-
-        notifications.onStartNowRequested = { [weak self] type in
-            self?.scheduler.triggerBreakNow(type: type)
-        }
+        scheduler.onStatusRelevantChange = { [weak self] in self?.refreshStatus() }
+        overlays.onOverlaysDismissed = { [weak self] in self?.audio.stopAll() }
+        scheduler.onPreBreakWarning = { [weak self] type, lead in self?.notifications.postPreBreakWarning(for: type, leadSeconds: lead) }
+        notifications.onSnoozeRequested = { [weak self] in self?.scheduler.postponeBreak(by: 300.0) }
+        notifications.onStartNowRequested = { [weak self] type in self?.scheduler.triggerBreakNow(type: type) }
 
         scheduler.onBreakStarted = { [weak self] type in
-            guard let self = self else { return }
+            guard let self else { return }
             if let active = self.interception.activeIntervention {
                 self.interception.dismissInterventionAndCloseApp(for: active)
             }
@@ -352,38 +378,28 @@ public final class GrasslookCoordinator: ObservableObject {
                 duration: duration,
                 strictMode: self.isStrictCurfewActive,
                 isDuskCueActive: self.isDuskCueActive,
-                onSkip: { [weak self] in
-                    self?.scheduler.skipCurrentBreak()
-                },
-                onPostpone: { [weak self] in
-                    self?.scheduler.postponeBreak(by: 300.0)
-                }
+                onSkip: { [weak self] in self?.scheduler.skipCurrentBreak() },
+                onPostpone: { [weak self] in self?.scheduler.postponeBreak(by: 300.0) }
             )
         }
 
         scheduler.onBreakCompleted = { [weak self] type in
-            guard let self = self else { return }
+            guard let self else { return }
+            self.overlays.dismissBreakOverlay()
             self.audio.playBreakEndChime()
             let duration = (type == .micro) ? self.scheduler.microDuration : self.scheduler.longDuration
             self.analytics.recordBreakTaken(type: type, duration: duration)
-            self.overlays.dismissBreakOverlay()
         }
 
         scheduler.onBreakSkipped = { [weak self] type in
             self?.analytics.recordBreakSkipped(type: type)
             self?.overlays.dismissBreakOverlay()
         }
-
-        scheduler.onBreakPostponed = { [weak self] _ in
-            self?.overlays.dismissBreakOverlay()
-        }
-
-        scheduler.onBreakInterrupted = { [weak self] in
-            self?.overlays.dismissBreakOverlay()
-        }
+        scheduler.onBreakPostponed = { [weak self] _ in self?.overlays.dismissBreakOverlay() }
+        scheduler.onBreakInterrupted = { [weak self] in self?.overlays.dismissBreakOverlay() }
 
         interception.policyProvider = { [weak self] in
-            guard let self = self else { return .daytimeDefault }
+            guard let self else { return .daytimeDefault }
             return InterceptionPolicySnapshot.evaluate(config: self.config, at: self.dateProvider())
         }
 
@@ -391,7 +407,9 @@ public final class GrasslookCoordinator: ObservableObject {
             guard let self = self else { return }
             switch event {
             case .redirected(let rule, _, let result, let policy):
-                self.audio.playBreathingCue()
+                if result != .noAction && result != .hidApplication {
+                    self.audio.playBreathingCue()
+                }
                 if case .redirectedToShield = result, policy.allowsContinue {
                     break
                 }
@@ -411,28 +429,18 @@ public final class GrasslookCoordinator: ObservableObject {
             }
 
             let now = self.dateProvider()
-            let appName = intervention.application.localizedName ?? "Application"
-            let domain = intervention.targetURL?.host
-            let effectiveDuration = self.config.focusSchedule.effectiveDelayDuration(
-                baseDuration: intervention.rule.delayDuration,
-                at: now
-            )
-            let focusPhase = self.config.focusSchedule.phase(at: now)
+            let effectiveDuration = self.config.focusSchedule.effectiveDelayDuration(baseDuration: intervention.rule.delayDuration, at: now)
             let strictCurfew = self.config.focusSchedule.isStrictCurfewActive(at: now)
-            let duskCue = self.config.focusSchedule.isDuskCueActive(at: now)
-            let isFocusLocked = self.isFocusSessionActive && !strictCurfew && self.interception.isAppAllowlistActiveNow
-            let canBreakGlass = self.canUseBreakGlassNow()
-
             let presented = self.overlays.presentFrictionOverlay(
-                appName: appName,
-                domainName: domain,
+                appName: intervention.application.localizedName ?? "Application",
+                domainName: intervention.targetURL?.host,
                 duration: effectiveDuration,
                 cooldownDuration: intervention.rule.cooldownDuration,
-                focusPhase: focusPhase,
+                focusPhase: self.config.focusSchedule.phase(at: now),
                 isStrictCurfew: strictCurfew,
-                isDuskCueActive: duskCue,
-                isFocusLocked: isFocusLocked,
-                canUseBreakGlass: canBreakGlass,
+                isDuskCueActive: self.config.focusSchedule.isDuskCueActive(at: now),
+                isFocusLocked: self.isFocusSessionActive && !strictCurfew && self.interception.isAppAllowlistActiveNow,
+                canUseBreakGlass: self.canUseBreakGlassNow(),
                 breakGlassWaitSeconds: self.config.focusSchedule.breakGlassWaitSeconds,
                 breakGlassMinNoteLength: self.config.focusSchedule.breakGlassMinNoteLength,
                 onProceed: { [weak self] in

@@ -69,7 +69,8 @@ final class ConfigPersistenceTests: XCTestCase {
     // MARK: - FocusSchedule & BreakGlassBudget
 
     func testFocusScheduleBoundaryMinutes() {
-        let config = FocusScheduleConfig.default
+        XCTAssertFalse(FocusScheduleConfig.default.isEnabled)
+        let config = FocusScheduleConfig(isEnabled: true)
 
         let cases: [(Int, Int, Int, FocusPhase, Bool, Bool, TimeInterval)] = [
             // day, hour, minute, phase, duskCue, strictCurfew, effectiveDelay (base 5s)
@@ -167,7 +168,7 @@ final class ConfigPersistenceTests: XCTestCase {
     }
 
     func testNextCurfewEndBeforeMidnightAfterMidnightAndDaytime() {
-        let config = FocusScheduleConfig.default // 23:30 to 06:00
+        let config = FocusScheduleConfig(isEnabled: true) // 23:30 to 06:00
 
         let beforeMidnight = makeUTCDate(year: 2026, month: 11, day: 10, hour: 23, minute: 45)
         let afterMidnight = makeUTCDate(year: 2026, month: 11, day: 11, hour: 2, minute: 15)
@@ -459,7 +460,7 @@ final class ConfigPersistenceTests: XCTestCase {
 
         var initialConfig = GrasslookConfig()
         initialConfig.blockWebsiteContinue = false
-        initialConfig.focusSchedule = .default // 23:30 - 06:00 local
+        initialConfig.focusSchedule = FocusScheduleConfig(isEnabled: true) // 23:30 - 06:00 local
         try store.save(initialConfig)
 
         let coordinator = GrasslookCoordinator(
@@ -528,7 +529,7 @@ final class ConfigPersistenceTests: XCTestCase {
 
     func testInterceptionPolicySnapshotEvaluateAcrossAllPhases() throws {
         var config = GrasslookConfig()
-        config.focusSchedule = .default // dusk 22:00, windDown 23:00-23:30 (20s), curfew 23:30-06:00
+        config.focusSchedule = FocusScheduleConfig(isEnabled: true) // dusk 22:00, windDown 23:00-23:30 (20s), curfew 23:30-06:00
         config.blockWebsiteContinue = false
         let shortRule = TargetRule(name: "X", kind: .website(domainPattern: "x.com"), delayDuration: 5.0)
         let longRule = TargetRule(name: "YT", kind: .website(domainPattern: "youtube.com"), delayDuration: 25.0)

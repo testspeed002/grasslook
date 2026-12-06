@@ -3,6 +3,22 @@ import SwiftUI
 
 /// Forest green and evening dusk color palettes for Grasslook.
 public enum ForestTheme {
+    /// Standard spacing scale for Grasslook layouts.
+    public enum Spacing {
+        public static let xs: CGFloat = 4
+        public static let s: CGFloat = 8
+        public static let m: CGFloat = 14
+        public static let l: CGFloat = 20
+        public static let xl: CGFloat = 28
+    }
+
+    /// Standard corner radius scale for Grasslook surfaces.
+    public enum Radius {
+        public static let s: CGFloat = 8
+        public static let m: CGFloat = 12
+        public static let l: CGFloat = 20
+    }
+
     /// Dark pine green (#0B1C13)
     public static let deepPine = Color(red: 0.04, green: 0.11, blue: 0.07)
 
@@ -41,8 +57,44 @@ public enum ForestTheme {
     /// Mid-tone indigo for dusk breathing aura.
     public static let duskBubbleMid = Color(red: 0.22, green: 0.20, blue: 0.38)
 
-    /// Subtle dark indigo backdrop tint for dusk overlays.
-    public static let duskScrim = Color(red: 0.08, green: 0.07, blue: 0.16)
+    /// Opaque dark forest scrim for break overlay backdrops.
+    public static let surfaceScrim = Color(red: 0.04, green: 0.08, blue: 0.06)
+
+    /// Opaque dark dusk scrim for evening break overlay backdrops.
+    public static let surfaceScrimDusk = Color(red: 0.06, green: 0.05, blue: 0.13)
+
+    /// Opaque AppKit scrim color for secondary break scrim panels.
+    public static func scrimNSColor(isDusk: Bool) -> NSColor {
+        isDusk
+            ? NSColor(red: 0.06, green: 0.05, blue: 0.13, alpha: 1.0)
+            : NSColor(red: 0.04, green: 0.08, blue: 0.06, alpha: 1.0)
+    }
+
+    // MARK: - Role-Named Action & Status Tokens
+
+    /// Primary action button background (WCAG AA/AAA with white foreground).
+    public static let actionPrimaryBackground = adaptiveColor(
+        light: NSColor(red: 0.14, green: 0.36, blue: 0.23, alpha: 1.0),
+        dark: NSColor(red: 0.20, green: 0.46, blue: 0.33, alpha: 1.0),
+        highContrastLight: NSColor(red: 0.07, green: 0.22, blue: 0.13, alpha: 1.0),
+        highContrastDark: NSColor(red: 0.15, green: 0.40, blue: 0.27, alpha: 1.0)
+    )
+
+    /// Warning badge/banner background fill.
+    public static let statusWarningFill = adaptiveColor(
+        light: NSColor(red: 0.90, green: 0.55, blue: 0.05, alpha: 0.18),
+        dark: NSColor(red: 1.00, green: 0.72, blue: 0.28, alpha: 0.22),
+        highContrastLight: NSColor(red: 0.85, green: 0.45, blue: 0.00, alpha: 0.26),
+        highContrastDark: NSColor(red: 1.00, green: 0.76, blue: 0.32, alpha: 0.30)
+    )
+
+    /// Warning badge/banner foreground text.
+    public static let statusWarningText = adaptiveColor(
+        light: NSColor(red: 0.58, green: 0.31, blue: 0.00, alpha: 1.0),
+        dark: NSColor(red: 1.00, green: 0.72, blue: 0.28, alpha: 1.0),
+        highContrastLight: NSColor(red: 0.44, green: 0.22, blue: 0.00, alpha: 1.0),
+        highContrastDark: NSColor(red: 1.00, green: 0.84, blue: 0.48, alpha: 1.0)
+    )
 
     // MARK: - Adaptive Contrast Tokens (WCAG AA in Light & Dark Mode)
 
@@ -64,12 +116,6 @@ public enum ForestTheme {
         dark: NSColor(red: 0.10, green: 0.26, blue: 0.16, alpha: 0.50)
     )
 
-    /// Adaptive lush-tinted button background fill.
-    public static let adaptiveLushButtonFill = adaptiveColor(
-        light: NSColor(red: 0.18, green: 0.42, blue: 0.31, alpha: 0.18),
-        dark: NSColor(red: 0.18, green: 0.42, blue: 0.31, alpha: 0.45)
-    )
-
     /// High-contrast foreground text for forest/lush tinted buttons.
     public static let adaptiveForestButtonText = adaptiveColor(
         light: NSColor(red: 0.04, green: 0.11, blue: 0.07, alpha: 1.0),
@@ -86,18 +132,6 @@ public enum ForestTheme {
     public static let adaptiveDuskButtonText = adaptiveColor(
         light: NSColor(red: 0.16, green: 0.11, blue: 0.34, alpha: 1.0),
         dark: NSColor(red: 0.94, green: 0.92, blue: 0.99, alpha: 1.0)
-    )
-
-    /// High-contrast amber text for paused badges on light and dark surfaces.
-    public static let adaptivePausedBadgeText = adaptiveColor(
-        light: NSColor(red: 0.58, green: 0.31, blue: 0.00, alpha: 1.0),
-        dark: NSColor(red: 1.00, green: 0.72, blue: 0.28, alpha: 1.0)
-    )
-
-    /// Adaptive amber pill background for paused badges.
-    public static let adaptivePausedBadgeFill = adaptiveColor(
-        light: NSColor(red: 0.90, green: 0.55, blue: 0.05, alpha: 0.18),
-        dark: NSColor(red: 1.00, green: 0.72, blue: 0.28, alpha: 0.22)
     )
 
     // MARK: - Gradients
@@ -166,10 +200,31 @@ public enum ForestTheme {
         )
     }
 
-    private static func adaptiveColor(light: NSColor, dark: NSColor) -> Color {
+    private static func adaptiveColor(
+        light: NSColor,
+        dark: NSColor,
+        highContrastLight: NSColor? = nil,
+        highContrastDark: NSColor? = nil
+    ) -> Color {
         Color(nsColor: NSColor(name: nil) { appearance in
-            let match = appearance.bestMatch(from: [.darkAqua, .aqua])
-            return match == .darkAqua ? dark : light
+            let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            let isHighContrast = appearance.bestMatch(from: [
+                .accessibilityHighContrastAqua,
+                .accessibilityHighContrastDarkAqua,
+                .accessibilityHighContrastVibrantLight,
+                .accessibilityHighContrastVibrantDark
+            ]) != nil
+                && [
+                    NSAppearance.Name.accessibilityHighContrastAqua,
+                    .accessibilityHighContrastDarkAqua,
+                    .accessibilityHighContrastVibrantLight,
+                    .accessibilityHighContrastVibrantDark
+                ].contains(appearance.name)
+
+            if isHighContrast {
+                return isDark ? (highContrastDark ?? dark) : (highContrastLight ?? light)
+            }
+            return isDark ? dark : light
         })
     }
 }

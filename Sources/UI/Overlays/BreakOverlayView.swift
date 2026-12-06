@@ -1,8 +1,9 @@
 // Full-screen break overlay view with countdown ring, strict mode, and dusk cue.
 
+import AppKit
 import SwiftUI
 
-/// Full-screen break overlay with timer and guidance.
+/// Full-screen break overlay with timer, cadence context, and optional strict curfew notice.
 public struct BreakOverlayView: View {
     @ObservedObject public var scheduler: BreakScheduler
     public let type: BreakType
@@ -14,8 +15,8 @@ public struct BreakOverlayView: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @ScaledMetric(relativeTo: .largeTitle) private var timerFontSize: CGFloat = 38
-    @State private var viewOpacity: Double = 0.0
 
     private var secondsRemaining: TimeInterval {
         max(0, scheduler.currentBreakSecondsRemaining)
@@ -46,6 +47,15 @@ public struct BreakOverlayView: View {
         isDuskCueActive ? ForestTheme.adaptiveDuskButtonText : ForestTheme.adaptiveForestButtonText
     }
 
+    private var cadenceSubtitle: String {
+        switch type {
+        case .micro:
+            return "Eye break · every \(max(1, Int(scheduler.microInterval / 60)))m"
+        case .long:
+            return "Movement break · every \(max(1, Int(scheduler.longInterval / 60)))m"
+        }
+    }
+
     /// Creates a break overlay view.
     public init(
         scheduler: BreakScheduler,
@@ -66,36 +76,44 @@ public struct BreakOverlayView: View {
     }
 
     public var body: some View {
-        ZStack {
-            VisualEffectBackgroundView(material: .fullScreenUI, blendingMode: .behindWindow)
-                .ignoresSafeArea()
+        let cardShape = RoundedRectangle(cornerRadius: ForestTheme.Radius.l, style: .continuous)
+        let cardFill = (isDuskCueActive ? ForestTheme.surfaceScrimDusk : ForestTheme.surfaceScrim)
+            .opacity(reduceTransparency ? 0.96 : 0.62)
+        let strokeOpacity: Double = colorSchemeContrast == .increased ? 0.40 : 0.14
+        let strokeWidth: CGFloat = colorSchemeContrast == .increased ? 1.5 : 1.0
 
-            if isDuskCueActive {
-                ForestTheme.duskScrim
-                    .opacity(reduceTransparency ? 0.45 : 0.28)
+        ZStack {
+            if reduceTransparency {
+                (isDuskCueActive ? ForestTheme.surfaceScrimDusk : ForestTheme.surfaceScrim)
                     .ignoresSafeArea()
+            } else {
+                ZStack {
+                    BreakBackdropBlurView()
+                    (isDuskCueActive ? ForestTheme.surfaceScrimDusk : ForestTheme.surfaceScrim)
+                        .opacity(0.45)
+                }
+                .ignoresSafeArea()
             }
 
-            VStack(spacing: 32) {
+            VStack(spacing: ForestTheme.Spacing.xl) {
                 if isDuskCueActive {
-                    TimelineView(.periodic(from: .now, by: 15)) { context in
-                        HStack(spacing: 6) {
-                            Image(systemName: "moon.stars.fill")
-                                .font(.caption)
-                                .accessibilityHidden(true)
-                            Text(context.date, style: .time)
-                                .font(.caption.monospacedDigit())
-                        }
-                        .foregroundStyle(secondaryTextColor)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 5)
-                        .background(ForestTheme.adaptiveDuskButtonFill)
-                        .clipShape(Capsule())
+                    HStack(spacing: ForestTheme.Spacing.xs) {
+                        Image(systemName: "moon.stars.fill")
+                            .font(.caption)
+                            .accessibilityHidden(true)
+                        Text("Evening Wind-Down")
+                            .font(.caption.weight(.medium))
                     }
+                    .foregroundStyle(secondaryTextColor)
+                    .padding(.horizontal, ForestTheme.Spacing.m)
+                    .padding(.vertical, ForestTheme.Spacing.xs)
+                    .background(ForestTheme.adaptiveDuskButtonFill)
+                    .clipShape(Capsule())
+                    .accessibilityElement(children: .combine)
                 }
 
-                VStack(spacing: 8) {
-                    HStack(spacing: 8) {
+                VStack(spacing: ForestTheme.Spacing.s) {
+                    HStack(spacing: ForestTheme.Spacing.s) {
                         Image(systemName: type.sfSymbol)
                             .foregroundStyle(accentColor)
                             .font(.title2)
@@ -104,27 +122,25 @@ public struct BreakOverlayView: View {
                             .font(.title.weight(.semibold))
                             .foregroundStyle(.primary)
                     }
-                    Text(type == .micro ? "20-20-20 Rule" : "Break")
+                    Text(cadenceSubtitle)
                         .font(.subheadline)
                         .foregroundStyle(secondaryTextColor)
                 }
+                .accessibilityElement(children: .combine)
 
                 ZStack {
                     Circle()
-                        .stroke((isDuskCueActive ? accentColor : ForestTheme.forest).opacity(0.2), lineWidth: 8)
+                        .stroke((isDuskCueActive ? accentColor : ForestTheme.forest).opacity(0.22), lineWidth: 8)
                         .frame(width: 180, height: 180)
 
                     Circle()
                         .trim(from: 0, to: CGFloat(progress))
-                        .stroke(
-                            ringGradient,
-                            style: StrokeStyle(lineWidth: 8, lineCap: .round)
-                        )
+                        .stroke(ringGradient, style: StrokeStyle(lineWidth: 8, lineCap: .round))
                         .frame(width: 180, height: 180)
                         .rotationEffect(.degrees(-90))
                         .animation(reduceMotion ? nil : .linear(duration: 1.0), value: progress)
 
-                    VStack(spacing: 4) {
+                    VStack(spacing: ForestTheme.Spacing.xs) {
                         Text(formattedTime(secondsRemaining))
                             .font(.system(size: timerFontSize, weight: .bold, design: .rounded).monospacedDigit())
                             .foregroundStyle(.primary)
@@ -144,15 +160,30 @@ public struct BreakOverlayView: View {
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: 380)
 
-                if !strictMode {
-                    HStack(spacing: 16) {
+                if strictMode {
+                    HStack(spacing: ForestTheme.Spacing.xs) {
+                        Image(systemName: "lock.fill")
+                            .font(.caption)
+                            .accessibilityHidden(true)
+                        Text("Strict curfew active · skip and postpone unlock after curfew")
+                            .font(.caption.weight(.medium))
+                            .multilineTextAlignment(.center)
+                    }
+                    .foregroundStyle(ForestTheme.statusWarningText)
+                    .padding(.horizontal, ForestTheme.Spacing.m)
+                    .padding(.vertical, ForestTheme.Spacing.s)
+                    .background(ForestTheme.statusWarningFill)
+                    .clipShape(RoundedRectangle(cornerRadius: ForestTheme.Radius.m, style: .continuous))
+                    .accessibilityElement(children: .combine)
+                } else {
+                    HStack(spacing: ForestTheme.Spacing.m) {
                         Button(action: onSkip) {
                             Text("Skip")
                                 .frame(width: 120)
-                                .padding(.vertical, 10)
+                                .padding(.vertical, ForestTheme.Spacing.s)
                                 .background(Color.primary.opacity(0.08))
                                 .foregroundStyle(.primary)
-                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                .clipShape(RoundedRectangle(cornerRadius: ForestTheme.Radius.m, style: .continuous))
                         }
                         .buttonStyle(.plain)
                         .keyboardShortcut(.escape, modifiers: [])
@@ -160,47 +191,32 @@ public struct BreakOverlayView: View {
                         .accessibilityInputLabels(["Skip", "Skip break"])
 
                         Button(action: onPostpone) {
-                            HStack(spacing: 6) {
+                            HStack(spacing: ForestTheme.Spacing.xs) {
                                 Image(systemName: "clock.arrow.circlepath")
                                     .accessibilityHidden(true)
                                 Text("Postpone 5m")
                             }
                             .frame(width: 150)
-                            .padding(.vertical, 10)
+                            .padding(.vertical, ForestTheme.Spacing.s)
                             .background(postponeBackground)
                             .foregroundStyle(postponeForeground)
-                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .clipShape(RoundedRectangle(cornerRadius: ForestTheme.Radius.m, style: .continuous))
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Postpone break by 5 minutes")
                         .accessibilityInputLabels(["Postpone 5m", "Postpone", "Postpone break"])
                     }
+                    .accessibilityElement(children: .contain)
                 }
             }
-            .padding(40)
-            .background {
-                if reduceTransparency {
-                    RoundedRectangle(cornerRadius: 28, style: .continuous)
-                        .fill(Color(nsColor: .windowBackgroundColor))
-                        .shadow(color: .black.opacity(0.25), radius: 40, y: 20)
-                } else {
-                    RoundedRectangle(cornerRadius: 28, style: .continuous)
-                        .fill(.regularMaterial)
-                        .shadow(color: .black.opacity(0.25), radius: 40, y: 20)
-                }
-            }
+            .padding(ForestTheme.Spacing.xl)
+            .background(cardFill, in: cardShape)
+            .overlay(cardShape.strokeBorder(Color.white.opacity(strokeOpacity), lineWidth: strokeWidth))
+            .shadow(color: Color.black.opacity(0.32), radius: 24, y: 12)
             .frame(maxWidth: 520)
+            .accessibilityElement(children: .contain)
         }
-        .opacity(viewOpacity)
-        .onAppear {
-            if reduceMotion {
-                viewOpacity = 1.0
-            } else {
-                withAnimation(.easeInOut(duration: 0.6)) {
-                    viewOpacity = 1.0
-                }
-            }
-        }
+        .environment(\.colorScheme, .dark)
     }
 
     private func formattedTime(_ seconds: TimeInterval) -> String {
@@ -211,5 +227,21 @@ public struct BreakOverlayView: View {
             return String(format: "%d:%02d", minutes, secs)
         }
         return "\(secs)s"
+    }
+}
+
+private struct BreakBackdropBlurView: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = .hudWindow
+        view.blendingMode = .behindWindow
+        view.state = .active
+        return view
+    }
+
+    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
+        nsView.material = .hudWindow
+        nsView.blendingMode = .behindWindow
+        nsView.state = .active
     }
 }

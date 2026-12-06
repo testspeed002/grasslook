@@ -22,10 +22,30 @@ public final class InstalledAppsProvider: ObservableObject {
     @Published public private(set) var installedApps: [InstalledAppInfo] = []
     @Published public private(set) var isLoading: Bool = false
 
-    public init() {
-        Task {
-            await loadInstalledApps()
+    private var loadTask: Task<Void, Never>?
+
+    public init() {}
+
+    /// Triggers an application scan only when the cache is empty and no scan is already running.
+    public func loadIfNeeded() {
+        guard installedApps.isEmpty && !isLoading else { return }
+        refresh()
+    }
+
+    /// Starts or restarts an asynchronous scan of installed applications.
+    public func refresh() {
+        loadTask?.cancel()
+        loadTask = Task { @MainActor [weak self] in
+            await self?.loadInstalledApps()
         }
+    }
+
+    /// Cancels any in-flight scan and clears cached application metadata to free memory.
+    public func clearCache() {
+        loadTask?.cancel()
+        loadTask = nil
+        isLoading = false
+        installedApps = []
     }
 
     public func loadInstalledApps() async {
@@ -42,6 +62,7 @@ public final class InstalledAppsProvider: ObservableObject {
             var seenBundleIds = Set<String>()
 
             for searchURL in searchPaths {
+                if Task.isCancelled { return [] }
                 guard let fileURLs = try? fileManager.contentsOfDirectory(
                     at: searchURL,
                     includingPropertiesForKeys: nil,
@@ -49,6 +70,7 @@ public final class InstalledAppsProvider: ObservableObject {
                 ) else { continue }
 
                 for appURL in fileURLs {
+                    if Task.isCancelled { return [] }
                     guard appURL.pathExtension == "app" else { continue }
                     guard let bundle = Bundle(url: appURL),
                           let bundleId = bundle.bundleIdentifier,
@@ -68,6 +90,10 @@ public final class InstalledAppsProvider: ObservableObject {
             return results.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
         }.value
 
+        guard !Task.isCancelled else {
+            self.isLoading = false
+            return
+        }
         self.installedApps = apps
         self.isLoading = false
     }

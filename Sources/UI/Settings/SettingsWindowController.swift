@@ -1,4 +1,4 @@
-// Native AppKit preferences window controller using NSToolbar (.preference) and dynamic pane sizing.
+// Native AppKit preferences window controller using NSToolbar (.preference) and clean teardown.
 
 import AppKit
 import SwiftUI
@@ -26,11 +26,47 @@ public enum AppActivationPolicy {
     }
 }
 
+/// Routes a `SettingsTab` to its corresponding grouped SwiftUI pane.
+public struct SettingsPaneView: View {
+    public let tab: SettingsTab
+    private let coordinator: GrasslookCoordinator
+    private let appsProvider: InstalledAppsProvider?
+
+    public init(
+        tab: SettingsTab,
+        coordinator: GrasslookCoordinator,
+        appsProvider: InstalledAppsProvider? = nil
+    ) {
+        self.tab = tab
+        self.coordinator = coordinator
+        self.appsProvider = appsProvider
+    }
+
+    public var body: some View {
+        Group {
+            switch tab {
+            case .breaks:
+                BreaksSettingsPane(coordinator: coordinator)
+            case .friction:
+                DelaysSettingsPane(
+                    coordinator: coordinator,
+                    appsProvider: appsProvider ?? InstalledAppsProvider()
+                )
+            case .system:
+                StatsAndPermissionsPane(coordinator: coordinator)
+            }
+        }
+        .frame(width: SettingsWindowController.paneWidth, height: SettingsWindowController.paneHeight)
+    }
+}
+
 /// Standalone macOS Preferences window controller modeled on native Safari Settings.
 @MainActor
 public final class SettingsWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate {
     /// Fixed content width across all settings panes.
     public static let paneWidth: CGFloat = 640
+    /// Stable content height across all settings panes.
+    public static let paneHeight: CGFloat = 520
 
     /// Shared singleton settings window controller.
     public static let shared = SettingsWindowController()
@@ -39,9 +75,13 @@ public final class SettingsWindowController: NSObject, NSWindowDelegate, NSToolb
 
     private var window: NSWindow?
     private var hostingController: NSHostingController<SettingsPaneView>?
+    private var appsProvider: InstalledAppsProvider?
     private weak var coordinator: GrasslookCoordinator?
     private var selectedTab: SettingsTab = .breaks
     internal private(set) var isActivationEntered = false
+
+    /// Indicates whether the settings window is currently retained in memory.
+    internal var hasRetainedWindow: Bool { window != nil }
 
     public override init() {
         super.init()
@@ -60,27 +100,13 @@ public final class SettingsWindowController: NSObject, NSWindowDelegate, NSToolb
 
         if let previousWindow = window {
             previousWindow.close()
-            self.window = nil
-            self.hostingController = nil
-            if isActivationEntered {
-                isActivationEntered = false
-                AppActivationPolicy.leave()
-            }
+            releaseWindowResources()
         }
 
         let resolvedTab = initialTab ?? .breaks
         let settingsWindow = makeSettingsWindow(coordinator: coordinator, initialTab: resolvedTab)
         enterActivationIfNeeded()
         settingsWindow.makeKeyAndOrderFront(nil)
-    }
-
-    private func enterActivationIfNeeded() {
-        if !isActivationEntered {
-            AppActivationPolicy.enter()
-            isActivationEntered = true
-        } else {
-            NSApp.activate(ignoringOtherApps: true)
-        }
     }
 
     /// Builds and configures the preference-style NSWindow for live display or unit tests.
@@ -90,13 +116,17 @@ public final class SettingsWindowController: NSObject, NSWindowDelegate, NSToolb
     ) -> NSWindow {
         self.coordinator = coordinator
         self.selectedTab = initialTab
+        let provider = appsProvider ?? InstalledAppsProvider()
+        self.appsProvider = provider
 
-        let pane = makePaneView(tab: initialTab, coordinator: coordinator)
-        let controller = NSHostingController(rootView: pane)
+        let controller = NSHostingController(
+            rootView: SettingsPaneView(tab: initialTab, coordinator: coordinator, appsProvider: provider)
+        )
+        controller.sizingOptions = [.preferredContentSize]
         self.hostingController = controller
 
         let newWindow = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: Self.paneWidth, height: 420),
+            contentRect: NSRect(x: 0, y: 0, width: Self.paneWidth, height: Self.paneHeight),
             styleMask: [.titled, .closable, .miniaturizable],
             backing: .buffered,
             defer: false
@@ -119,26 +149,25 @@ public final class SettingsWindowController: NSObject, NSWindowDelegate, NSToolb
 
         newWindow.contentViewController = controller
         self.window = newWindow
-
-        resizeWindowToFitContent(in: newWindow, animated: false)
         newWindow.center()
         return newWindow
     }
 
-    /// Switches the active preferences pane and resizes the window while keeping its top edge pinned.
+    /// Switches the active preferences pane.
     internal func selectTab(_ tab: SettingsTab, animated: Bool) {
         guard let window, let coordinator else { return }
         selectedTab = tab
         window.toolbar?.selectedItemIdentifier = tab.toolbarItemIdentifier
         window.title = tab.title
-        hostingController?.rootView = makePaneView(tab: tab, coordinator: coordinator)
-        resizeWindowToFitContent(in: window, animated: animated)
+        hostingController?.rootView = SettingsPaneView(
+            tab: tab,
+            coordinator: coordinator,
+            appsProvider: appsProvider
+        )
     }
 
     public func windowWillClose(_ notification: Notification) {
-        guard isActivationEntered else { return }
-        isActivationEntered = false
-        AppActivationPolicy.leave()
+        releaseWindowResources()
     }
 
     // MARK: - NSToolbarDelegate
@@ -176,42 +205,41 @@ public final class SettingsWindowController: NSObject, NSWindowDelegate, NSToolb
     }
 
     @objc private func selectToolbarTab(_ sender: NSToolbarItem) {
-        guard let tab = SettingsTab(toolbarItemIdentifier: sender.itemIdentifier) else {
-            return
-        }
-        let shouldAnimate = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        selectTab(tab, animated: shouldAnimate)
+        guard let tab = SettingsTab(toolbarItemIdentifier: sender.itemIdentifier) else { return }
+        selectTab(tab, animated: !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
     }
 
-    // MARK: - Layout Sizing
-
-    private func makePaneView(tab: SettingsTab, coordinator: GrasslookCoordinator) -> SettingsPaneView {
-        SettingsPaneView(tab: tab, coordinator: coordinator) { [weak self] in
-            guard let self, let window = self.window else { return }
-            let shouldAnimate = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-            self.resizeWindowToFitContent(in: window, animated: shouldAnimate)
+    private func enterActivationIfNeeded() {
+        if !isActivationEntered {
+            AppActivationPolicy.enter()
+            isActivationEntered = true
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
         }
     }
 
-    private func resizeWindowToFitContent(in window: NSWindow, animated: Bool) {
-        guard let contentView = hostingController?.view else { return }
-        contentView.layoutSubtreeIfNeeded()
-        let fittingSize = contentView.fittingSize
-        let maxVisibleHeight = (window.screen?.visibleFrame.height ?? 800) - 120
-        let contentHeight = max(160, min(ceil(fittingSize.height), maxVisibleHeight))
-
-        let currentFrame = window.frame
-        var nextFrame = window.frameRect(
-            forContentRect: NSRect(x: 0, y: 0, width: Self.paneWidth, height: contentHeight)
-        )
-        nextFrame.origin = NSPoint(
-            x: currentFrame.origin.x,
-            y: currentFrame.maxY - nextFrame.height
-        )
-
-        guard abs(currentFrame.width - nextFrame.width) > 0.5 || abs(currentFrame.height - nextFrame.height) > 0.5 else {
-            return
+    private func releaseWindowResources() {
+        appsProvider?.clearCache()
+        appsProvider = nil
+        window?.contentViewController = nil
+        hostingController = nil
+        window = nil
+        coordinator = nil
+        if isActivationEntered {
+            isActivationEntered = false
+            AppActivationPolicy.leave()
         }
-        window.setFrame(nextFrame, display: true, animate: animated)
+    }
+}
+
+extension GrasslookCoordinator {
+    /// Returns a SwiftUI `Binding` that reads `config` and persists mutations atomically via `updateConfig`.
+    func configBinding<Value>(_ keyPath: WritableKeyPath<GrasslookConfig, Value>) -> Binding<Value> {
+        Binding(
+            get: { self.config[keyPath: keyPath] },
+            set: { newValue in
+                self.updateConfig { $0[keyPath: keyPath] = newValue }
+            }
+        )
     }
 }

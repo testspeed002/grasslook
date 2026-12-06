@@ -1,6 +1,6 @@
 # Grasslook
 
-Grasslook is a macOS menu bar app for scheduled eye breaks, movement reminders, and mindful delays on distracting apps and websites. On launch, it opens with **Sign in with publik** and sends session usage counts to [publik](https://publikhq.com/grasslook), while keeping all break timers, browser checks, rules, and statistics locally on your Mac.
+Grasslook is a macOS menu bar app for scheduled eye breaks, movement reminders, and intentional delays on distracting apps and websites. On launch, it opens with **Sign in with publik** and sends session usage counts to [publik](https://publikhq.com/grasslook), while keeping all break timers, browser checks, rules, and statistics locally on your Mac.
 
 ## Contents
 
@@ -17,9 +17,7 @@ Use these links to jump directly to a section.
 
 ## Features
 
-Grasslook combines proactive rest timers with intentional friction before distracting habits start.
-
-- **Sign in with publik.** Opens an in-app **Sign in with publik** sheet backed by a non-persistent `WKWebView` before timers and browser monitoring start.
+- **Sign in with publik.** Opens an in-app **Sign in with publik** sheet backed by a non-persistent `WKWebView` before timers, onboarding, and browser monitoring start.
 - **Scheduled rest breaks.** Micro-breaks run for `20` seconds every `20` minutes (`20-20-20` rule). Movement breaks run for `5` minutes every `60` minutes.
 - **Timed focus sessions.** Offers `25`, `45`, and `60` minute focus sessions from the menu bar that lock blocked websites until the session ends.
 - **Automatic smart pause.** Timers pause when your Mac is idle for more than `3` minutes, during active presentations or calls, and across system sleep.
@@ -27,11 +25,11 @@ Grasslook combines proactive rest timers with intentional friction before distra
 - **App and browser delays.** Breathing overlays pause switches to blocked apps. Active browser tabs are checked every `1.25` seconds while a browser is frontmost.
 - **Seven-engine browser discovery.** Grasslook detects installed browsers across `WebKit`, `Chromium`, `Electron`, `Dual CEF / WebKit`, `CEF Native`, `Gecko`, and `Ladybird` engines while excluding media players such as `VLC`.
 - **Non-destructive tab shield.** Scriptable browsers (`Safari`, `Google Chrome`, `Arc`, `Dia`, `Helium`, `yab`, `Brave`, `Microsoft Edge`, `Vivaldi`, `Opera`, and `Orion`) redirect blocked tabs in-place to the [local shield page](Resources/shield.html). That page uses an offline blurred background with zero runtime CSS blur filters.
-- **Non-scriptable browser fallback.** Browsers without AppleScript tab control (`Firefox`, `Zen`, and `Electron` browsers) hide the window by default. You can opt in to **Send Cmd+W to close tab in non-scriptable browsers** in **Delays**.
-- **Bedtime wind-down.** A `30` minute wind-down (`11:00 PM` to `11:30 PM`) enforces at least a `20` second breathing delay.
-- **Strict curfew.** During curfew (`11:30 PM` to `6:00 AM`), overlays hide skip controls, lock manual quit without blocking macOS shutdown, and show a clock after `10:00 PM`.
+- **Non-scriptable browser fallback.** Browsers without AppleScript tab control (`Firefox`, `Zen`, and `Electron` browsers) hide the window by default. You can opt in to **Send Cmd+W to close tab in non-scriptable browsers** in **Focus & Delays**.
+- **Bedtime wind-down.** When enabled in onboarding or **Focus & Delays**, a configurable evening wind-down (`11:00 PM` to `11:30 PM` default) enforces at least a `20` second breathing delay.
+- **Strict curfew.** Opt-in bedtime curfew (`11:30 PM` to `6:00 AM` default) hides skip controls on overlays, asks for break-glass confirmation before manual quit without blocking macOS shutdown, and shows a clock after `10:00 PM`.
 - **Nightly Break-Glass pass.** You get `1` emergency pass per rolling night, resetting at `6:00 AM`. Each pass requires a `30` second wait and a typed note of at least `4` characters.
-- **Native macOS settings.** Five panes (**Breaks**, **Delays**, **Sound**, **Stats**, and **Permissions**) live in a standard preferences window with **Launch at Login** and App Nap protection (`NSAppSleepDisabled`).
+- **Native macOS settings.** Three consolidated panes (**Breaks & Sound**, **Focus & Delays**, and **Stats & System**) live in a native preferences window with **Launch at Login**, release-on-close window teardown, and deadline-driven timers that allow App Nap at idle.
 
 ## Requirements
 
@@ -61,10 +59,10 @@ make build
 open ".derivedData/Build/Products/Release/Grasslook.app"
 ```
 
-Pass `--open-settings` and an optional `--settings-tab` flag (`breaks`, `delays`, `sound`, `stats`, or `permissions`) when launching from Terminal to open a specific preferences tab immediately.
+Pass `--open-settings` and an optional `--settings-tab` flag (`breaks`, `delays`, `friction`, `stats`, or `system`; legacy aliases `sound` and `permissions` remain supported) when launching from Terminal to open a specific preferences tab immediately.
 
 ```bash
-".derivedData/Build/Products/Release/Grasslook.app/Contents/MacOS/Grasslook" --open-settings --settings-tab=permissions
+".derivedData/Build/Products/Release/Grasslook.app/Contents/MacOS/Grasslook" --open-settings --settings-tab=system
 ```
 
 ### Run with the CLI wrapper
@@ -90,11 +88,11 @@ Run the [release packaging script](build_and_package.sh) to build Release, run u
 
 macOS blocks browser URL checks and cross-app Automation events until you approve permissions for Grasslook. Complete these steps on first launch.
 
-1. Complete **Sign in with publik** in the launch window, then open **Grasslook** from the menu bar, choose **Settings**, and select **Permissions**.
-2. Select **Prompt Access** or **Open Accessibility**, then enable **Grasslook** under **System Settings > Privacy & Security > Accessibility**.
-3. Select **Relaunch App** so macOS activates Accessibility access for the running binary.
-4. Check **Detected browsers**, select **Open Automation** if a scriptable browser shows **Denied**, and allow **Grasslook** to control that browser.
-5. Open **Breaks** and enable **Show 30s pre-break warning** or **Launch at Login** if you want pre-break alerts or automatic login startup.
+1. Complete **Sign in with publik** and the setup assistant, or open **Grasslook** from the menu bar, choose **Settings**, and select **Stats & System**.
+2. Select **Grant Accessibility** (or **Open System Settings**) and enable **Grasslook** under **System Settings > Privacy & Security > Accessibility**.
+3. Select **Re-check** so Grasslook refreshes live Accessibility, browser Automation, and notification readiness.
+4. Check detected scriptable browsers, select **Open Automation** if a scriptable browser shows **Denied**, and allow **Grasslook** to control that browser.
+5. Open **Breaks & Sound** for `30` second pre-break warnings, or use **Stats & System** for **Launch at Login** and **Run Setup Again**.
 
 ## Accessibility and keyboard support
 
@@ -103,11 +101,11 @@ Grasslook uses native macOS AppKit and SwiftUI controls so assistive technologie
 | Feature | Supported behavior | Scope |
 | --- | --- | --- |
 | VoiceOver labels | Exposes native control titles, hides decorative icons, and labels icon-only rule delete buttons | Settings window and overlays |
-| Voice Control | Matches visible button labels and registers alternate **Delete** and **Remove** names on rule actions | Settings **Delays** pane |
+| Voice Control | Matches visible button labels and registers alternate **Delete** and **Remove** names on rule actions | Settings **Focus & Delays** pane |
 | Dynamic Type | Uses semantic `.body` and `.caption` text styles without hardcoded font pixel sizes | Settings panes |
-| Full keyboard access | Supports `Command + ,` to open Settings, `Escape` to skip non-curfew breaks, and keyable overlay focus for Break-Glass notes | Settings and full-screen overlays |
+| Full keyboard access | Supports `Command + ,` to open Settings, `Escape` to skip non-curfew breaks, `P` to postpone non-curfew breaks, `Command + Q` confirmation during strict curfew, and keyable overlay focus for Break-Glass notes | Settings and full-screen overlays |
 | Reduce Motion | Disables overlay fade, ring, breathing bubble scaling, and tab-switch window resize animations while keeping countdown timers accurate | Overlays and Settings window |
-| Differentiate Without Color | Pairs icons with text labels (`Granted`, `Denied`, `Prompt`, `AX Only`, `Unknown`) on every status indicator | Settings **Permissions** pane |
+| Differentiate Without Color | Pairs icons with text labels (`Granted`, `Denied`, `Prompt`, `AX Only`, `Unknown`) on every status indicator | Settings **Stats & System** pane |
 
 ## Development and testing
 

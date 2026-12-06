@@ -66,6 +66,7 @@ public struct GrasslookConfig: Codable, Sendable, Equatable {
     public var blockingMode: BlockingMode
     public var allowedRules: [TargetRule]
     public var focusSessionEndsAt: Date?
+    public var hasCompletedOnboarding: Bool
 
     /// Creates a configuration with default break intervals, friction rules, and focus schedule.
     public init(
@@ -91,7 +92,8 @@ public struct GrasslookConfig: Codable, Sendable, Equatable {
         activeCooldowns: [String: Date] = [:],
         blockingMode: BlockingMode = .blocklist,
         allowedRules: [TargetRule] = [],
-        focusSessionEndsAt: Date? = nil
+        focusSessionEndsAt: Date? = nil,
+        hasCompletedOnboarding: Bool = false
     ) {
         self.schemaVersion = schemaVersion
         self.microInterval = microInterval
@@ -116,6 +118,7 @@ public struct GrasslookConfig: Codable, Sendable, Equatable {
         self.blockingMode = blockingMode
         self.allowedRules = allowedRules
         self.focusSessionEndsAt = focusSessionEndsAt
+        self.hasCompletedOnboarding = hasCompletedOnboarding
     }
 
     public init(from decoder: Decoder) throws {
@@ -143,6 +146,7 @@ public struct GrasslookConfig: Codable, Sendable, Equatable {
         self.blockingMode = try container.decodeIfPresent(BlockingMode.self, forKey: .blockingMode) ?? .blocklist
         self.allowedRules = try container.decodeIfPresent([TargetRule].self, forKey: .allowedRules) ?? []
         self.focusSessionEndsAt = try container.decodeIfPresent(Date.self, forKey: .focusSessionEndsAt)
+        self.hasCompletedOnboarding = try container.decodeIfPresent(Bool.self, forKey: .hasCompletedOnboarding) ?? true
     }
 }
 

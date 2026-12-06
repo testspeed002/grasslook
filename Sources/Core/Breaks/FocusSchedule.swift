@@ -76,7 +76,7 @@ public struct FocusScheduleConfig: Codable, Sendable, Equatable {
 
     /// Creates a focus schedule configuration with default curfew and break-glass rules.
     public init(
-        isEnabled: Bool = true,
+        isEnabled: Bool = false,
         curfewStart: TimeOfDay = TimeOfDay(hour: 23, minute: 30),
         curfewEnd: TimeOfDay = TimeOfDay(hour: 6, minute: 0),
         windDownMinutes: Int = 30,

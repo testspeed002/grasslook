@@ -22,6 +22,13 @@ public final class BreakScheduler: ObservableObject {
     public var smartPauseEnabled: Bool
     public var preBreakWarningEnabled: Bool = true
     public var preBreakWarningLeadSeconds: TimeInterval = 30.0
+    public var highPrecisionActive: Bool = false {
+        didSet {
+            if isRunning && highPrecisionActive != oldValue {
+                rescheduleTicker()
+            }
+        }
+    }
 
     // MARK: - Dependencies
     private let idleSensor: IdleSensorProtocol
@@ -30,9 +37,11 @@ public final class BreakScheduler: ObservableObject {
     nonisolated(unsafe) private var tickerTask: Task<Void, Never>?
     nonisolated(unsafe) private var sleepObserver: (any NSObjectProtocol)?
     nonisolated(unsafe) private var wakeObserver: (any NSObjectProtocol)?
+    private var isRunning = false
     private var userPauseExpiry: Date?
     private var sleepStartedAt: Date?
     private var hasFiredPreBreakWarning: Bool = false
+    private var lastStatusKey: StatusKey?
 
     // MARK: - Callbacks
     public var onBreakStarted: ((BreakType) -> Void)?
@@ -41,6 +50,7 @@ public final class BreakScheduler: ObservableObject {
     public var onPreBreakWarning: ((BreakType, TimeInterval) -> Void)?
     public var onBreakPostponed: ((BreakType) -> Void)?
     public var onBreakInterrupted: (() -> Void)?
+    public var onStatusRelevantChange: (() -> Void)?
 
     /// Creates a break scheduler with configurable intervals, sensors, and time provider.
     public init(
@@ -84,27 +94,19 @@ public final class BreakScheduler: ObservableObject {
 
     // MARK: - Lifecycle Controls
 
-    /// Starts the 1-second break countdown ticker.
+    /// Starts the coalesced deadline-aware break countdown ticker.
     public func start() {
         if state == .idle {
             transitionToCountdown()
         }
-        tickerTask?.cancel()
-        tickerTask = Task { @MainActor [weak self] in
-            while !Task.isCancelled {
-                do {
-                    try await Task.sleep(nanoseconds: 1_000_000_000)
-                } catch {
-                    break
-                }
-                guard !Task.isCancelled, let self = self else { break }
-                self.tick(delta: 1.0)
-            }
-        }
+        isRunning = true
+        notifyIfStatusRelevantChange()
+        rescheduleTicker()
     }
 
     /// Stops the countdown ticker and transitions to `.idle`.
     public func stop() {
+        isRunning = false
         tickerTask?.cancel()
         tickerTask = nil
         let wasInBreak = state.isActiveBreak
@@ -112,8 +114,45 @@ public final class BreakScheduler: ObservableObject {
             currentBreakSecondsRemaining = 0
         }
         state = .idle
+        notifyIfStatusRelevantChange()
         if wasInBreak {
             onBreakInterrupted?()
+        }
+    }
+
+    /// Computes the next coalesced wake interval based on the current state and upcoming deadlines.
+    public func nextWakeInterval(now: Date? = nil) -> TimeInterval {
+        if highPrecisionActive || state.isActiveBreak {
+            return 1.0
+        }
+
+        let current = now ?? dateProvider()
+        switch state {
+        case .paused(let reason):
+            if case .userManuallyPaused(let until) = reason {
+                if let until {
+                    return max(0.1, min(until.timeIntervalSince(current), 60.0))
+                }
+                return 60.0
+            }
+            return 15.0
+
+        case .countingDown(let remaining, _):
+            let clampedRemaining = max(0.1, remaining)
+            let mod = clampedRemaining.truncatingRemainder(dividingBy: 60.0)
+            let minuteBoundary = mod > 0.001 ? mod : min(clampedRemaining, 60.0)
+
+            var earliest = min(clampedRemaining, min(minuteBoundary, 15.0))
+            if preBreakWarningEnabled,
+               !hasFiredPreBreakWarning,
+               preBreakWarningLeadSeconds > 0,
+               clampedRemaining > preBreakWarningLeadSeconds {
+                earliest = min(earliest, clampedRemaining - preBreakWarningLeadSeconds)
+            }
+            return max(0.1, earliest)
+
+        case .idle, .breakDue, .inBreak:
+            return 15.0
         }
     }
 
@@ -135,10 +174,13 @@ public final class BreakScheduler: ObservableObject {
         if case .countingDown = state {
             transitionToCountdown()
         }
+        notifyIfStatusRelevantChange()
     }
 
     /// Advance time by a deterministic delta (used by both the real timer and unit tests).
     public func tick(delta: TimeInterval = 1.0) {
+        defer { notifyIfStatusRelevantChange() }
+
         // 1. Check user manual pause
         if let expiry = userPauseExpiry {
             if dateProvider() < expiry {
@@ -182,6 +224,12 @@ public final class BreakScheduler: ObservableObject {
             transitionToCountdown()
 
         case .inBreak(let type, let remaining):
+            if smartPauseEnabled && presentationSensor.isPresentationOrMeetingActive() {
+                resetCounters(after: type)
+                state = .paused(reason: .presentationOrVideoCall)
+                onBreakInterrupted?()
+                return
+            }
             let updated = remaining - delta
             if updated <= 0 {
                 completeCurrentBreak()
@@ -240,6 +288,7 @@ public final class BreakScheduler: ObservableObject {
             if state != .idle && !state.isPaused {
                 transitionToCountdown()
             }
+            notifyIfStatusRelevantChange()
             if wasInBreak {
                 onBreakInterrupted?()
             }
@@ -252,6 +301,7 @@ public final class BreakScheduler: ObservableObject {
     public func triggerBreakNow(type: BreakType) {
         userPauseExpiry = nil
         startBreak(type: type)
+        notifyIfStatusRelevantChange()
     }
 
     /// Postpones the active or due break by `seconds` and clears the active break countdown.
@@ -275,6 +325,7 @@ public final class BreakScheduler: ObservableObject {
         hasFiredPreBreakWarning = false
 
         transitionToCountdown()
+        notifyIfStatusRelevantChange()
         onBreakPostponed?(postponedType)
     }
 
@@ -283,9 +334,11 @@ public final class BreakScheduler: ObservableObject {
         if case .inBreak(let type, _) = state {
             onBreakSkipped?(type)
             resetTimers(after: type)
+            notifyIfStatusRelevantChange()
         } else if case .breakDue(let type) = state {
             onBreakSkipped?(type)
             resetTimers(after: type)
+            notifyIfStatusRelevantChange()
         }
     }
 
@@ -294,6 +347,7 @@ public final class BreakScheduler: ObservableObject {
         if case .inBreak(let type, _) = state {
             onBreakCompleted?(type)
             resetTimers(after: type)
+            notifyIfStatusRelevantChange()
         }
     }
 
@@ -310,6 +364,7 @@ public final class BreakScheduler: ObservableObject {
             userPauseExpiry = nil
             state = .paused(reason: .userManuallyPaused(until: nil))
         }
+        notifyIfStatusRelevantChange()
         if wasInBreak {
             onBreakInterrupted?()
         }
@@ -319,9 +374,66 @@ public final class BreakScheduler: ObservableObject {
     public func resume() {
         userPauseExpiry = nil
         transitionToCountdown()
+        notifyIfStatusRelevantChange()
     }
 
     // MARK: - Private Helpers
+
+    private struct StatusKey: Equatable {
+        let kind: Int
+        let breakType: BreakType?
+        let displayedMinute: Int?
+        let pauseReason: PauseReason?
+    }
+
+    private func currentStatusKey() -> StatusKey {
+        switch state {
+        case .idle:
+            return StatusKey(kind: 0, breakType: nil, displayedMinute: nil, pauseReason: nil)
+        case .countingDown(let remaining, let nextType):
+            let minute = remaining > 0 ? max(1, Int(ceil(remaining / 60.0))) : 0
+            return StatusKey(kind: 1, breakType: nextType, displayedMinute: minute, pauseReason: nil)
+        case .breakDue(let type):
+            return StatusKey(kind: 2, breakType: type, displayedMinute: nil, pauseReason: nil)
+        case .inBreak(let type, _):
+            return StatusKey(kind: 3, breakType: type, displayedMinute: nil, pauseReason: nil)
+        case .paused(let reason):
+            return StatusKey(kind: 4, breakType: nil, displayedMinute: nil, pauseReason: reason)
+        }
+    }
+
+    private func notifyIfStatusRelevantChange() {
+        let key = currentStatusKey()
+        guard key != lastStatusKey else { return }
+        lastStatusKey = key
+        onStatusRelevantChange?()
+    }
+
+    private func rescheduleTicker() {
+        tickerTask?.cancel()
+        guard isRunning else {
+            tickerTask = nil
+            return
+        }
+        tickerTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            var lastTickDate = self.dateProvider()
+            while !Task.isCancelled && self.isRunning {
+                let interval = self.nextWakeInterval(now: lastTickDate)
+                let nanos = UInt64(max(0.1, interval) * 1_000_000_000)
+                do {
+                    try await Task.sleep(nanoseconds: nanos)
+                } catch {
+                    break
+                }
+                guard !Task.isCancelled, self.isRunning else { break }
+                let now = self.dateProvider()
+                let elapsed = max(0, now.timeIntervalSince(lastTickDate))
+                lastTickDate = now
+                self.tick(delta: elapsed)
+            }
+        }
+    }
 
     private func registerSleepWakeObservers() {
         let center = NSWorkspace.shared.notificationCenter
@@ -362,7 +474,7 @@ public final class BreakScheduler: ObservableObject {
         onBreakStarted?(type)
     }
 
-    private func resetTimers(after type: BreakType) {
+    private func resetCounters(after type: BreakType) {
         if type == .micro {
             secondsUntilNextMicro = microInterval
         } else {
@@ -371,6 +483,10 @@ public final class BreakScheduler: ObservableObject {
         }
         currentBreakSecondsRemaining = 0
         hasFiredPreBreakWarning = false
+    }
+
+    private func resetTimers(after type: BreakType) {
+        resetCounters(after: type)
         transitionToCountdown()
     }
 }

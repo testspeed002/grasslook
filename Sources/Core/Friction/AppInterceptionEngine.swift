@@ -41,6 +41,11 @@ public final class AppInterceptionEngine: ObservableObject {
     @Published public var browserEnforcementAction: BrowserEnforcementAction = .redirectToShield
     @Published public var sendCmdWToNonScriptableBrowsers: Bool = false
 
+    /// Returns whether the background browser URL polling loop is currently active.
+    public var isBrowserPollingActive: Bool {
+        pollingTask != nil
+    }
+
     /// Returns whether allowlist mode is currently active and has at least one enabled allowed rule.
     public var isAllowlistActiveNow: Bool {
         blockingMode == .allowlistDuringFocus
@@ -80,8 +85,9 @@ public final class AppInterceptionEngine: ObservableObject {
     private let frontmostPIDProvider: @MainActor () -> pid_t?
     private let dateProvider: @Sendable () -> Date
 
-    nonisolated(unsafe) private var workspaceObserver: (any NSObjectProtocol)?
+    nonisolated(unsafe) private var workspaceObservers: [any NSObjectProtocol] = []
     nonisolated(unsafe) private var pollingTask: Task<Void, Never>?
+    private var isSystemAsleep: Bool = false
     private var shieldState: ShieldNavigationState = .idle
     private let suppressionWindow: TimeInterval = 2.5
     private let pendingShieldTransitionWindow: TimeInterval = 6.0
@@ -132,19 +138,21 @@ public final class AppInterceptionEngine: ObservableObject {
 
     deinit {
         pollingTask?.cancel()
-        if let observer = workspaceObserver {
+        for observer in workspaceObservers {
             NSWorkspace.shared.notificationCenter.removeObserver(observer)
         }
     }
 
     // MARK: - Lifecycle
 
-    /// Starts observing workspace app activations and polling active browser tabs.
+    /// Starts observing workspace app activations, sleep/wake events, and conditional browser polling.
     public func startMonitoring() {
         guard !isMonitoring else { return }
         isMonitoring = true
+        isSystemAsleep = false
 
-        workspaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
+        let center = NSWorkspace.shared.notificationCenter
+        let activateObserver = center.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification,
             object: nil,
             queue: .main
@@ -153,15 +161,38 @@ public final class AppInterceptionEngine: ObservableObject {
                 return
             }
             Task { @MainActor [weak self] in
-                await self?.evaluateApplication(app)
+                await self?.handleActivatedApplication(app)
             }
         }
 
-        startPollingLoop()
+        let sleepNames: [NSNotification.Name] = [
+            NSWorkspace.willSleepNotification,
+            NSWorkspace.screensDidSleepNotification
+        ]
+        let wakeNames: [NSNotification.Name] = [
+            NSWorkspace.didWakeNotification,
+            NSWorkspace.screensDidWakeNotification
+        ]
+        let sleepObservers = sleepNames.map { name in
+            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.handleSleepNotification()
+                }
+            }
+        }
+        let wakeObservers = wakeNames.map { name in
+            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    await self?.handleWakeNotification()
+                }
+            }
+        }
+
+        workspaceObservers = [activateObserver] + sleepObservers + wakeObservers
 
         if let frontmost = NSWorkspace.shared.frontmostApplication {
             Task { @MainActor [weak self] in
-                await self?.evaluateApplication(frontmost)
+                await self?.handleActivatedApplication(frontmost)
             }
         }
     }
@@ -170,14 +201,50 @@ public final class AppInterceptionEngine: ObservableObject {
     public func stopMonitoring() {
         guard isMonitoring else { return }
         isMonitoring = false
-        pollingTask?.cancel()
-        pollingTask = nil
-        if let observer = workspaceObserver {
-            NSWorkspace.shared.notificationCenter.removeObserver(observer)
-            workspaceObserver = nil
+        isSystemAsleep = false
+        stopPollingLoop()
+        let center = NSWorkspace.shared.notificationCenter
+        for observer in workspaceObservers {
+            center.removeObserver(observer)
         }
+        workspaceObservers.removeAll()
         activeIntervention = nil
         shieldState = .idle
+    }
+
+    /// Evaluates an activated application and starts or stops browser polling based on whether it is a supported browser.
+    public func handleActivatedApplication(_ application: NSRunningApplication) async {
+        guard isMonitoring else { return }
+        guard let bundleId = application.bundleIdentifier else {
+            stopPollingLoop()
+            return
+        }
+
+        let isBrowser = await browserMonitor.isSupportedBrowser(bundleIdentifier: bundleId)
+        guard isMonitoring else { return }
+
+        if !isBrowser {
+            stopPollingLoop()
+        }
+
+        await evaluateApplication(application)
+
+        guard isMonitoring, !isSystemAsleep else {
+            stopPollingLoop()
+            return
+        }
+
+        if let frontmostPID = frontmostPIDProvider(), frontmostPID != application.processIdentifier {
+            return
+        }
+
+        if isBrowser {
+            if pollingTask == nil {
+                startPollingLoop()
+            }
+        } else {
+            stopPollingLoop()
+        }
     }
 
     /// Evaluates an application against active rules and triggers friction if necessary.
@@ -249,34 +316,13 @@ public final class AppInterceptionEngine: ObservableObject {
                 if case .awaitingContinue(let pendingPid, let pendingRule, let pendingHost, let shownAt, let requiredDelay, _) = shieldState,
                    pendingPid == pid,
                    CooldownManager.cacheKey(for: pendingRule) == CooldownManager.cacheKey(for: matchedRule) {
-                    shieldState = .awaitingContinue(
-                        pid: pendingPid,
-                        rule: pendingRule,
-                        host: pendingHost,
-                        shownAt: shownAt,
-                        requiredDelay: requiredDelay,
-                        lastSeenAt: now
-                    )
+                    shieldState = .awaitingContinue(pid: pendingPid, rule: pendingRule, host: pendingHost, shownAt: shownAt, requiredDelay: requiredDelay, lastSeenAt: now)
                 } else {
-                    shieldState = .awaitingContinue(
-                        pid: pid,
-                        rule: matchedRule,
-                        host: host,
-                        shownAt: now,
-                        requiredDelay: policy.effectiveDelay(for: matchedRule),
-                        lastSeenAt: now
-                    )
+                    shieldState = .awaitingContinue(pid: pid, rule: matchedRule, host: host, shownAt: now, requiredDelay: policy.effectiveDelay(for: matchedRule), lastSeenAt: now)
                 }
             } else if case .awaitingContinue(let pendingPid, let pendingRule, let pendingHost, let shownAt, let requiredDelay, _) = shieldState,
                       pendingPid == pid {
-                shieldState = .awaitingContinue(
-                    pid: pendingPid,
-                    rule: pendingRule,
-                    host: pendingHost,
-                    shownAt: shownAt,
-                    requiredDelay: requiredDelay,
-                    lastSeenAt: now
-                )
+                shieldState = .awaitingContinue(pid: pendingPid, rule: pendingRule, host: pendingHost, shownAt: shownAt, requiredDelay: requiredDelay, lastSeenAt: now)
             }
             return
         }
@@ -321,11 +367,7 @@ public final class AppInterceptionEngine: ObservableObject {
             return
         }
 
-        shieldState = .suppressed(
-            pid: pid,
-            host: host,
-            expiresAt: now.addingTimeInterval(suppressionWindow)
-        )
+        shieldState = .suppressed(pid: pid, host: host, expiresAt: now.addingTimeInterval(suppressionWindow))
 
         let options = BrowserEnforcementOptions(
             action: browserEnforcementAction,
@@ -360,11 +402,7 @@ public final class AppInterceptionEngine: ObservableObject {
 
         let now = dateProvider()
         let host = TargetRule.normalizeHost(targetURL.host ?? "")
-        shieldState = .suppressed(
-            pid: intervention.application.processIdentifier,
-            host: host,
-            expiresAt: now.addingTimeInterval(suppressionWindow)
-        )
+        shieldState = .suppressed(pid: intervention.application.processIdentifier, host: host, expiresAt: now.addingTimeInterval(suppressionWindow))
 
         let policy = policyProvider()
         let options = BrowserEnforcementOptions(
@@ -389,6 +427,25 @@ public final class AppInterceptionEngine: ObservableObject {
 
     // MARK: - Private Helpers
 
+    private func handleSleepNotification() {
+        guard isMonitoring else { return }
+        isSystemAsleep = true
+        stopPollingLoop()
+    }
+
+    private func handleWakeNotification() async {
+        guard isMonitoring else { return }
+        isSystemAsleep = false
+        if let frontmost = NSWorkspace.shared.frontmostApplication {
+            await handleActivatedApplication(frontmost)
+        }
+    }
+
+    private func stopPollingLoop() {
+        pollingTask?.cancel()
+        pollingTask = nil
+    }
+
     private func startPollingLoop() {
         pollingTask?.cancel()
         let intervalNanos = UInt64(max(0.05, pollingInterval) * 1_000_000_000)
@@ -400,15 +457,19 @@ public final class AppInterceptionEngine: ObservableObject {
                 } catch {
                     break
                 }
-                guard !Task.isCancelled, let self = self, self.isMonitoring else { break }
+                guard !Task.isCancelled, let self = self, self.isMonitoring, !self.isSystemAsleep else { break }
                 guard self.activeIntervention == nil else { continue }
                 guard let frontmostPID = self.frontmostPIDProvider() else { continue }
                 guard let app = self.runningApplication(for: frontmostPID),
                       let bundleId = app.bundleIdentifier else {
-                    continue
+                    self.stopPollingLoop()
+                    break
                 }
                 if await self.browserMonitor.isSupportedBrowser(bundleIdentifier: bundleId) {
                     await self.pollActiveBrowserOnce(for: app)
+                } else {
+                    self.stopPollingLoop()
+                    break
                 }
             }
         }

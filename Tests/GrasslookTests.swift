@@ -38,7 +38,7 @@ final class GrasslookTests: XCTestCase {
         XCTAssertEqual(window.toolbarStyle, .preference)
         XCTAssertEqual(window.toolbar?.displayMode, .iconAndLabel)
         XCTAssertEqual(window.toolbar?.items.count, SettingsTab.allCases.count)
-        XCTAssertEqual(window.title, "Break Timers")
+        XCTAssertEqual(window.title, SettingsTab.breaks.title)
         XCTAssertEqual(window.toolbar?.selectedItemIdentifier, SettingsTab.breaks.toolbarItemIdentifier)
 
         let contentView = try XCTUnwrap(window.contentView)
@@ -59,46 +59,106 @@ final class GrasslookTests: XCTestCase {
         let window = controller.makeSettingsWindow(coordinator: coordinator, initialTab: .breaks)
         let oldFrame = window.frame
 
-        controller.selectTab(.sensory, animated: false)
+        controller.selectTab(.friction, animated: false)
         let newFrame = window.frame
 
-        XCTAssertEqual(window.title, "Sound")
-        XCTAssertEqual(window.toolbar?.selectedItemIdentifier, SettingsTab.sensory.toolbarItemIdentifier)
+        XCTAssertEqual(window.title, SettingsTab.friction.title)
+        XCTAssertEqual(window.toolbar?.selectedItemIdentifier, SettingsTab.friction.toolbarItemIdentifier)
         XCTAssertLessThanOrEqual(abs(newFrame.maxY - oldFrame.maxY), 1.0)
-        XCTAssertLessThan(newFrame.height, oldFrame.height)
+        XCTAssertEqual(newFrame.height, oldFrame.height, accuracy: 1.0)
     }
 
     @MainActor
-    func testMenuBarTitleVisibilityStates() {
-        XCTAssertEqual(GrasslookApp.menuBarTitle(for: .countingDown(secondsRemaining: 250, nextType: .micro), showCountdown: true), "5m")
-        XCTAssertEqual(GrasslookApp.menuBarTitle(for: .paused(reason: .userManuallyPaused(until: nil)), showCountdown: true), "Paused")
-        XCTAssertEqual(GrasslookApp.menuBarTitle(for: .inBreak(type: .micro, secondsRemaining: 20), showCountdown: true), "Break")
-        XCTAssertEqual(GrasslookApp.menuBarTitle(for: .idle, showCountdown: true), "Active")
-
-        XCTAssertNil(GrasslookApp.menuBarTitle(for: .countingDown(secondsRemaining: 250, nextType: .micro), showCountdown: false))
-        XCTAssertNil(GrasslookApp.menuBarTitle(for: .paused(reason: .idleAwayFromKeyboard), showCountdown: false))
-        XCTAssertNil(GrasslookApp.menuBarTitle(for: .inBreak(type: .micro, secondsRemaining: 20), showCountdown: false))
-        XCTAssertNil(GrasslookApp.menuBarTitle(for: .idle, showCountdown: false))
-
-        XCTAssertEqual(
-            GrasslookApp.menuBarTitle(
-                for: .countingDown(secondsRemaining: 250, nextType: .micro),
-                showCountdown: true,
-                focusSessionRemaining: 1500
-            ),
-            "Focus 25m"
+    func testMenuBarTitleVisibilityStates() throws {
+        let now = try XCTUnwrap(
+            Calendar.current.date(from: DateComponents(year: 2026, month: 6, day: 15, hour: 14, minute: 0))
         )
-        XCTAssertNil(
-            GrasslookApp.menuBarTitle(
-                for: .countingDown(secondsRemaining: 250, nextType: .micro),
-                showCountdown: false,
-                focusSessionRemaining: 1500
+        var shownConfig = GrasslookConfig()
+        shownConfig.showMenuBarCountdown = true
+        shownConfig.focusSchedule = FocusScheduleConfig(isEnabled: false)
+
+        let countingDown = GrasslookStatus.resolve(
+            breakState: .countingDown(secondsRemaining: 250, nextType: .micro),
+            config: shownConfig,
+            focusEndsAt: nil,
+            now: now,
+            health: .healthy
+        )
+        XCTAssertEqual(countingDown.menuBarTitle, "5m")
+
+        let paused = GrasslookStatus.resolve(
+            breakState: .paused(reason: .userManuallyPaused(until: nil)),
+            config: shownConfig,
+            focusEndsAt: nil,
+            now: now,
+            health: .healthy
+        )
+        XCTAssertEqual(paused.menuBarTitle, "Paused")
+
+        let inBreak = GrasslookStatus.resolve(
+            breakState: .inBreak(type: .micro, secondsRemaining: 20),
+            config: shownConfig,
+            focusEndsAt: nil,
+            now: now,
+            health: .healthy
+        )
+        XCTAssertEqual(inBreak.menuBarTitle, "Break")
+
+        let idle = GrasslookStatus.resolve(
+            breakState: .idle,
+            config: shownConfig,
+            focusEndsAt: nil,
+            now: now,
+            health: .healthy
+        )
+        XCTAssertNil(idle.menuBarTitle)
+
+        let focus = GrasslookStatus.resolve(
+            breakState: .countingDown(secondsRemaining: 250, nextType: .micro),
+            config: shownConfig,
+            focusEndsAt: now.addingTimeInterval(1500),
+            now: now,
+            health: .healthy
+        )
+        XCTAssertEqual(focus.menuBarTitle, "Focus 25m")
+
+        var curfewConfig = shownConfig
+        curfewConfig.focusSchedule = FocusScheduleConfig(isEnabled: true, strictness: .curfewStrict)
+        let curfewNow = try XCTUnwrap(
+            Calendar.current.date(from: DateComponents(year: 2026, month: 6, day: 15, hour: 23, minute: 45))
+        )
+        let curfew = GrasslookStatus.resolve(
+            breakState: .countingDown(secondsRemaining: 250, nextType: .micro),
+            config: curfewConfig,
+            focusEndsAt: nil,
+            now: curfewNow,
+            health: .healthy
+        )
+        XCTAssertEqual(curfew.menuBarTitle, "5m")
+
+        var hiddenConfig = shownConfig
+        hiddenConfig.showMenuBarCountdown = false
+        for (state, focusEndsAt) in [
+            (BreakState.countingDown(secondsRemaining: 250, nextType: .micro), nil as Date?),
+            (.paused(reason: .idleAwayFromKeyboard), nil),
+            (.inBreak(type: .micro, secondsRemaining: 20), nil),
+            (.idle, nil),
+            (.countingDown(secondsRemaining: 250, nextType: .micro), now.addingTimeInterval(1500))
+        ] {
+            let hidden = GrasslookStatus.resolve(
+                breakState: state,
+                config: hiddenConfig,
+                focusEndsAt: focusEndsAt,
+                now: now,
+                health: .healthy
             )
-        )
+            XCTAssertNil(hidden.menuBarTitle)
+        }
     }
 
     @MainActor
-    func testSettingsWindowSwitchesAllFiveTabsWithoutTouchingDefaultConfig() throws {
+    func testSettingsWindowSwitchesAllThreeTabsWithoutTouchingDefaultConfig() throws {
+        XCTAssertEqual(SettingsTab.allCases, [.breaks, .friction, .system])
         let beforeSnapshot = snapshotDefaultConfig()
         let tempDir = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: tempDir) }
@@ -116,9 +176,8 @@ final class GrasslookTests: XCTestCase {
             XCTAssertEqual(window.toolbar?.selectedItemIdentifier, tab.toolbarItemIdentifier)
             let contentView = try XCTUnwrap(window.contentView)
             contentView.layoutSubtreeIfNeeded()
-            XCTAssertGreaterThan(contentView.fittingSize.width, 0)
-            XCTAssertGreaterThan(contentView.fittingSize.height, 0)
-            XCTAssertFalse(containsVisualEffectView(in: contentView))
+            XCTAssertEqual(contentView.fittingSize.width, SettingsWindowController.paneWidth, accuracy: 1.0)
+            XCTAssertEqual(contentView.fittingSize.height, SettingsWindowController.paneHeight, accuracy: 1.0)
         }
 
         XCTAssertEqual(snapshotDefaultConfig(), beforeSnapshot)
@@ -152,14 +211,13 @@ final class GrasslookTests: XCTestCase {
             hostingView.layoutSubtreeIfNeeded()
 
             let fittingSize = hostingView.fittingSize
-            XCTAssertGreaterThan(fittingSize.width, 0)
-            XCTAssertGreaterThan(fittingSize.height, 0)
-            XCTAssertFalse(containsVisualEffectView(in: hostingView))
+            XCTAssertEqual(fittingSize.width, SettingsWindowController.paneWidth, accuracy: 1.0)
+            XCTAssertEqual(fittingSize.height, SettingsWindowController.paneHeight, accuracy: 1.0)
             heights[mode] = fittingSize.height
         }
 
         if let blocklistHeight = heights[.blocklist], let allowlistHeight = heights[.allowlistDuringFocus] {
-            XCTAssertGreaterThan(allowlistHeight, blocklistHeight)
+            XCTAssertEqual(allowlistHeight, blocklistHeight, accuracy: 1.0)
         }
         XCTAssertEqual(snapshotDefaultConfig(), beforeSnapshot)
     }
@@ -177,7 +235,7 @@ final class GrasslookTests: XCTestCase {
         XCTAssertFalse(idleCoordinator.isFocusSessionActive)
 
         let lockedHosting = NSHostingView(
-            rootView: GrasslookMenuContent(coordinator: idleCoordinator, isSignedInOverride: false)
+            rootView: GrasslookMenuView(coordinator: idleCoordinator, isSignedInOverride: false)
         )
         lockedHosting.frame = NSRect(x: 0, y: 0, width: 290, height: 500)
         lockedHosting.layoutSubtreeIfNeeded()
@@ -186,7 +244,7 @@ final class GrasslookTests: XCTestCase {
 
         // Signed-in idle focus session (mounts activeMenuContent)
         let idleHosting = NSHostingView(
-            rootView: GrasslookMenuContent(coordinator: idleCoordinator, isSignedInOverride: true)
+            rootView: GrasslookMenuView(coordinator: idleCoordinator, isSignedInOverride: true)
         )
         idleHosting.frame = NSRect(x: 0, y: 0, width: 290, height: 500)
         idleHosting.layoutSubtreeIfNeeded()
@@ -202,7 +260,7 @@ final class GrasslookTests: XCTestCase {
         XCTAssertTrue(activeCoordinator.isFocusSessionActive)
 
         let activeHosting = NSHostingView(
-            rootView: GrasslookMenuContent(coordinator: activeCoordinator, isSignedInOverride: true)
+            rootView: GrasslookMenuView(coordinator: activeCoordinator, isSignedInOverride: true)
         )
         activeHosting.frame = NSRect(x: 0, y: 0, width: 290, height: 500)
         activeHosting.layoutSubtreeIfNeeded()
@@ -432,6 +490,96 @@ final class GrasslookTests: XCTestCase {
         XCTAssertNil(DelaysSettingsPane.normalizedWebsitePattern("   "))
         XCTAssertNil(DelaysSettingsPane.normalizedWebsitePattern("https://"))
         XCTAssertNil(DelaysSettingsPane.normalizedWebsitePattern("..."))
+    }
+
+    func testSettingsTabCLIAliases() {
+        XCTAssertEqual(SettingsTab(cliName: "breaks"), .breaks)
+        XCTAssertEqual(SettingsTab(cliName: "sound"), .breaks)
+        XCTAssertEqual(SettingsTab(cliName: "sensory"), .breaks)
+        XCTAssertEqual(SettingsTab(cliName: "delays"), .friction)
+        XCTAssertEqual(SettingsTab(cliName: "friction"), .friction)
+        XCTAssertEqual(SettingsTab(cliName: "stats"), .system)
+        XCTAssertEqual(SettingsTab(cliName: "statistics"), .system)
+        XCTAssertEqual(SettingsTab(cliName: "permissions"), .system)
+        XCTAssertEqual(SettingsTab(cliName: "system"), .system)
+        XCTAssertNil(SettingsTab(cliName: "unknown"))
+    }
+
+    @MainActor
+    func testOverlayBreakAndFrictionPanelConfiguration() throws {
+        try XCTSkipIf(NSScreen.screens.isEmpty, "Requires at least one display")
+
+        let controller = OverlayWindowController()
+        defer { controller.dismissOverlays() }
+
+        let scheduler = BreakScheduler(smartPauseEnabled: false)
+        scheduler.triggerBreakNow(type: .micro)
+        controller.presentBreakOverlay(
+            scheduler: scheduler,
+            type: .micro,
+            duration: 20,
+            onSkip: {},
+            onPostpone: {}
+        )
+
+        XCTAssertEqual(controller.currentOverlayPanels.count, NSScreen.screens.count)
+        XCTAssertEqual(OverlayWindowController.breakFadeInDuration, 1.1, accuracy: 0.01)
+        let primaryPanel = try XCTUnwrap(controller.currentOverlayPanels.first)
+        XCTAssertEqual(primaryPanel.level, .screenSaver)
+        XCTAssertEqual(primaryPanel.alphaValue, 1.0, accuracy: 0.01)
+        XCTAssertFalse(primaryPanel.isOpaque)
+        XCTAssertEqual(primaryPanel.backgroundColor, .clear)
+        let primaryContent = try XCTUnwrap(primaryPanel.contentView)
+        primaryContent.layoutSubtreeIfNeeded()
+        XCTAssertEqual(
+            containsVisualEffectView(in: primaryContent),
+            !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+        )
+        for panel in controller.currentOverlayPanels.dropFirst() {
+            XCTAssertEqual(panel.level, .screenSaver)
+            XCTAssertTrue(panel.isOpaque)
+            if let contentView = panel.contentView {
+                XCTAssertFalse(containsVisualEffectView(in: contentView))
+            }
+        }
+
+        controller.dismissBreakOverlay()
+
+        let presented = controller.presentFrictionOverlay(
+            appName: "Distraction",
+            domainName: nil,
+            duration: 5.0,
+            onProceed: {},
+            onCloseApp: {}
+        )
+        XCTAssertTrue(presented)
+        XCTAssertEqual(controller.currentOverlayPanels.count, 1)
+        let frictionPanel = try XCTUnwrap(controller.currentOverlayPanels.first)
+        XCTAssertEqual(frictionPanel.level, .floating)
+        XCTAssertFalse(frictionPanel.isOpaque)
+        XCTAssertLessThanOrEqual(frictionPanel.frame.width, 480)
+        XCTAssertLessThanOrEqual(frictionPanel.frame.height, 560)
+    }
+
+    @MainActor
+    func testOnboardingViewWrapsTextWithoutTruncation() throws {
+        let tempDir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let tempURL = tempDir.appendingPathComponent("onboarding-test.json")
+        let coordinator = GrasslookCoordinator(configStore: GrasslookConfigStore(fileURL: tempURL))
+        defer { coordinator.stop() }
+
+        let controller = OnboardingWindowController()
+        let window = controller.makeOnboardingWindow(coordinator: coordinator)
+        window.layoutIfNeeded()
+
+        let contentView = try XCTUnwrap(window.contentView)
+        XCTAssertEqual(contentView.frame.width, 480, accuracy: 1.0)
+        XCTAssertGreaterThanOrEqual(contentView.frame.height, 225)
+        XCTAssertEqual(contentView.frame.height, contentView.fittingSize.height, accuracy: 1.0)
+
+        controller.windowWillClose(Notification(name: NSWindow.willCloseNotification, object: window))
     }
 
     private struct DefaultConfigSnapshot: Equatable {

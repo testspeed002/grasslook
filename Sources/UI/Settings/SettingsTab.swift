@@ -2,24 +2,20 @@
 
 import AppKit
 
-/// Tabs available in the Grasslook preferences window.
+/// Goal-based tabs available in the Grasslook preferences window.
 public enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
     case breaks = "Breaks"
     case friction = "Delays"
-    case sensory = "Sound"
-    case stats = "Stats"
-    case permissions = "Permissions"
+    case system = "System"
 
     public var id: String { rawValue }
 
     /// Window title displayed when this tab is selected.
     public var title: String {
         switch self {
-        case .breaks: return "Break Timers"
-        case .friction: return "App & Web Delays"
-        case .sensory: return "Sound"
-        case .stats: return "Statistics"
-        case .permissions: return "Permissions"
+        case .breaks: return "Breaks & Sound"
+        case .friction: return "Focus & Delays"
+        case .system: return "Stats & System"
         }
     }
 
@@ -28,9 +24,7 @@ public enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .breaks: return "timer"
         case .friction: return "shield"
-        case .sensory: return "speaker.wave.2"
-        case .stats: return "chart.bar"
-        case .permissions: return "lock.shield"
+        case .system: return "chart.bar"
         }
     }
 
@@ -47,19 +41,15 @@ public enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
         self = matched
     }
 
-    /// Resolves a tab from a CLI argument name.
+    /// Resolves a tab from a CLI argument name, including legacy tab aliases.
     public init?(cliName: String) {
         switch cliName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "breaks":
+        case "breaks", "sound", "sensory":
             self = .breaks
         case "delays", "friction":
             self = .friction
-        case "sound", "sensory":
-            self = .sensory
-        case "stats", "statistics":
-            self = .stats
-        case "permissions":
-            self = .permissions
+        case "stats", "statistics", "permissions", "system":
+            self = .system
         default:
             return nil
         }
