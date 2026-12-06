@@ -13,6 +13,7 @@ public struct BreakOverlayView: View {
     public let onPostpone: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @ScaledMetric(relativeTo: .largeTitle) private var timerFontSize: CGFloat = 38
     @State private var viewOpacity: Double = 0.0
 
@@ -26,22 +27,23 @@ public struct BreakOverlayView: View {
     }
 
     private var accentColor: Color {
-        isDuskCueActive ? Color(red: 0.68, green: 0.60, blue: 0.86) : ForestTheme.sage
+        isDuskCueActive ? ForestTheme.duskAccent : ForestTheme.sage
     }
 
-    private var secondaryAccentColor: Color {
-        isDuskCueActive ? Color(red: 0.76, green: 0.70, blue: 0.90) : ForestTheme.leaf
+    private var secondaryTextColor: Color {
+        isDuskCueActive ? ForestTheme.adaptiveDuskText : ForestTheme.adaptiveAccentText
     }
 
     private var ringGradient: LinearGradient {
-        if isDuskCueActive {
-            return LinearGradient(
-                colors: [Color(red: 0.38, green: 0.34, blue: 0.58), accentColor],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-        }
-        return ForestTheme.lushGradient
+        isDuskCueActive ? ForestTheme.duskRingGradient : ForestTheme.lushGradient
+    }
+
+    private var postponeBackground: Color {
+        isDuskCueActive ? ForestTheme.adaptiveDuskButtonFill : ForestTheme.adaptiveForestButtonFill
+    }
+
+    private var postponeForeground: Color {
+        isDuskCueActive ? ForestTheme.adaptiveDuskButtonText : ForestTheme.adaptiveForestButtonText
     }
 
     /// Creates a break overlay view.
@@ -69,8 +71,8 @@ public struct BreakOverlayView: View {
                 .ignoresSafeArea()
 
             if isDuskCueActive {
-                Color(red: 0.08, green: 0.07, blue: 0.16)
-                    .opacity(0.28)
+                ForestTheme.duskScrim
+                    .opacity(reduceTransparency ? 0.45 : 0.28)
                     .ignoresSafeArea()
             }
 
@@ -84,10 +86,10 @@ public struct BreakOverlayView: View {
                             Text(context.date, style: .time)
                                 .font(.caption.monospacedDigit())
                         }
-                        .foregroundStyle(secondaryAccentColor.opacity(0.9))
+                        .foregroundStyle(secondaryTextColor)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 5)
-                        .background(accentColor.opacity(0.14))
+                        .background(ForestTheme.adaptiveDuskButtonFill)
                         .clipShape(Capsule())
                     }
                 }
@@ -104,7 +106,7 @@ public struct BreakOverlayView: View {
                     }
                     Text(type == .micro ? "20-20-20 Rule" : "Break")
                         .font(.subheadline)
-                        .foregroundStyle(secondaryAccentColor.opacity(0.85))
+                        .foregroundStyle(secondaryTextColor)
                 }
 
                 ZStack {
@@ -130,7 +132,7 @@ public struct BreakOverlayView: View {
 
                         Text("remaining")
                             .font(.caption2)
-                            .foregroundStyle(secondaryAccentColor)
+                            .foregroundStyle(secondaryTextColor)
                     }
                 }
                 .accessibilityElement(children: .ignore)
@@ -142,42 +144,51 @@ public struct BreakOverlayView: View {
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: 380)
 
-                HStack(spacing: 16) {
-                    if !strictMode {
+                if !strictMode {
+                    HStack(spacing: 16) {
                         Button(action: onSkip) {
                             Text("Skip")
                                 .frame(width: 120)
                                 .padding(.vertical, 10)
                                 .background(Color.primary.opacity(0.08))
+                                .foregroundStyle(.primary)
                                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                         }
                         .buttonStyle(.plain)
                         .keyboardShortcut(.escape, modifiers: [])
                         .accessibilityLabel("Skip break")
-                    }
+                        .accessibilityInputLabels(["Skip", "Skip break"])
 
-                    Button(action: onPostpone) {
-                        HStack(spacing: 6) {
-                            Image(systemName: "clock.arrow.circlepath")
-                                .accessibilityHidden(true)
-                            Text("Postpone 5m")
+                        Button(action: onPostpone) {
+                            HStack(spacing: 6) {
+                                Image(systemName: "clock.arrow.circlepath")
+                                    .accessibilityHidden(true)
+                                Text("Postpone 5m")
+                            }
+                            .frame(width: 150)
+                            .padding(.vertical, 10)
+                            .background(postponeBackground)
+                            .foregroundStyle(postponeForeground)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                         }
-                        .frame(width: 150)
-                        .padding(.vertical, 10)
-                        .background((isDuskCueActive ? accentColor : ForestTheme.forest).opacity(0.35))
-                        .foregroundStyle(ForestTheme.mist)
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Postpone break by 5 minutes")
+                        .accessibilityInputLabels(["Postpone 5m", "Postpone", "Postpone break"])
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Postpone break by 5 minutes")
                 }
             }
             .padding(40)
-            .background(
-                RoundedRectangle(cornerRadius: 28, style: .continuous)
-                    .fill(.regularMaterial)
-                    .shadow(color: .black.opacity(0.25), radius: 40, y: 20)
-            )
+            .background {
+                if reduceTransparency {
+                    RoundedRectangle(cornerRadius: 28, style: .continuous)
+                        .fill(Color(nsColor: .windowBackgroundColor))
+                        .shadow(color: .black.opacity(0.25), radius: 40, y: 20)
+                } else {
+                    RoundedRectangle(cornerRadius: 28, style: .continuous)
+                        .fill(.regularMaterial)
+                        .shadow(color: .black.opacity(0.25), radius: 40, y: 20)
+                }
+            }
             .frame(maxWidth: 520)
         }
         .opacity(viewOpacity)

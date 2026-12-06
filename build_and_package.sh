@@ -30,22 +30,17 @@ MOUNT_POINT=""
 
 cleanup_dmg_build() {
   if [ -n "$MOUNT_POINT" ] && [ -d "$MOUNT_POINT" ]; then
-    hdiutil detach "$MOUNT_POINT" -quiet || hdiutil detach "$MOUNT_POINT" -force -quiet || true
+    hdiutil detach "$MOUNT_POINT" -quiet 2>/dev/null || hdiutil detach "$MOUNT_POINT" -force -quiet 2>/dev/null || true
+    rmdir "$MOUNT_POINT" 2>/dev/null || true
   fi
   rm -rf "$STAGING_DIR" "$RW_DMG_PATH" "$BG_1X" "$BG_2X" "$BG_TIFF"
 }
 trap cleanup_dmg_build EXIT
 
-if [ -d "/Volumes/$VOL_NAME" ]; then
-  hdiutil detach "/Volumes/$VOL_NAME" -quiet || hdiutil detach "/Volumes/$VOL_NAME" -force -quiet || true
-fi
-
 swift packaging/generate_dmg_background.swift "$BG_1X" "$BG_2X"
 /usr/bin/tiffutil -cathidpicheck "$BG_1X" "$BG_2X" -out "$BG_TIFF"
 
-mkdir -p "$STAGING_DIR/.background"
-rm -rf "${STAGING_DIR:?}/"*
-mkdir -p "$STAGING_DIR/.background"
+rm -rf "$STAGING_DIR" && mkdir -p "$STAGING_DIR/.background"
 
 ditto "$APP_PATH" "$STAGING_DIR/Grasslook.app"
 ln -s /Applications "$STAGING_DIR/Applications"
@@ -67,45 +62,45 @@ hdiutil create \
   -format UDRW \
   "$RW_DMG_PATH"
 
-ATTACH_OUTPUT="$(hdiutil attach -readwrite -noverify -noautoopen "$RW_DMG_PATH")"
-MOUNT_POINT="$(printf '%s\n' "$ATTACH_OUTPUT" | awk -F'\t' '/\/Volumes\// {print $NF; exit}')"
-if [ -z "$MOUNT_POINT" ] || [ ! -d "$MOUNT_POINT" ]; then
-  echo "Failed to determine mounted volume path for $RW_DMG_PATH" >&2
-  exit 1
-fi
+MOUNT_POINT="$(mktemp -d "${TMPDIR:-/tmp}/grasslook-dmg.XXXXXX")"
+hdiutil attach -readwrite -noverify -noautoopen -mountpoint "$MOUNT_POINT" "$RW_DMG_PATH"
 
 SETFILE_BIN="$(xcrun -f SetFile 2>/dev/null || command -v SetFile || true)"
 if [ -n "$SETFILE_BIN" ] && [ -f "$MOUNT_POINT/.VolumeIcon.icns" ]; then
   "$SETFILE_BIN" -a C "$MOUNT_POINT" || true
 fi
 
-osascript <<EOF
-tell application "Finder"
-  tell disk "$VOL_NAME"
-    open
-    set current view of container window to icon view
-    set toolbar visible of container window to false
-    set statusbar visible of container window to false
-    set pathbar visible of container window to false
-    set the bounds of container window to {180, 140, 820, 570}
-    set viewOptions to the icon view options of container window
-    set arrangement of viewOptions to not arranged
-    set icon size of viewOptions to 112
-    set text size of viewOptions to 13
-    set background picture of viewOptions to file ".background:background.tiff"
-    set position of item "Grasslook.app" of container window to {180, 196}
-    set position of item "Applications" of container window to {460, 196}
-    close
-    open
-    update without registering applications
-    delay 2
-    close
+osascript - "$MOUNT_POINT" <<'EOF'
+on run argv
+  set mountPath to item 1 of argv
+  tell application "Finder"
+    tell item (POSIX file mountPath as alias)
+      open
+      set current view of container window to icon view
+      set toolbar visible of container window to false
+      set statusbar visible of container window to false
+      set pathbar visible of container window to false
+      set the bounds of container window to {180, 140, 820, 570}
+      set viewOptions to the icon view options of container window
+      set arrangement of viewOptions to not arranged
+      set icon size of viewOptions to 112
+      set text size of viewOptions to 13
+      set background picture of viewOptions to file ".background:background.tiff"
+      set position of item "Grasslook.app" of container window to {180, 196}
+      set position of item "Applications" of container window to {460, 196}
+      close
+      open
+      update without registering applications
+      delay 2
+      close
+    end tell
   end tell
-end tell
+end run
 EOF
 
 sync
 hdiutil detach "$MOUNT_POINT"
+rmdir "$MOUNT_POINT" 2>/dev/null || true
 MOUNT_POINT=""
 
 hdiutil convert "$RW_DMG_PATH" -format UDZO -imagekey zlib-level=9 -ov -o "$DMG_PATH"

@@ -37,16 +37,3 @@ public struct SystemPresentationSensor: PresentationSensorProtocol {
         return false
     }
 }
-
-/// Mock presentation sensor for testing.
-public final class MockPresentationSensor: PresentationSensorProtocol, @unchecked Sendable {
-    public var isMeetingActive: Bool = false
-
-    public init(isMeetingActive: Bool = false) {
-        self.isMeetingActive = isMeetingActive
-    }
-
-    public func isPresentationOrMeetingActive() -> Bool {
-        return isMeetingActive
-    }
-}

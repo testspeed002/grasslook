@@ -40,10 +40,62 @@ public struct TargetRule: Identifiable, Codable, Sendable, Equatable {
         return false
     }
 
+    /// Normalizes a host string by trimming whitespace, lowercasing, and stripping trailing dots.
+    public static func normalizeHost(_ raw: String) -> String {
+        var normalized = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        while normalized.hasSuffix(".") {
+            normalized.removeLast()
+        }
+        return normalized
+    }
+
+    /// Normalizes a website domain pattern (including pasted URLs), returning `nil` for empty or single-label bare TLDs (except `localhost`).
+    public static func normalizeWebsitePattern(_ raw: String) -> String? {
+        var value = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !value.isEmpty else { return nil }
+
+        let isWildcard = value.hasPrefix("*.")
+        if isWildcard {
+            value = String(value.dropFirst(2))
+        }
+
+        if value.contains("://") {
+            guard let url = URL(string: value), let host = url.host, !host.isEmpty else {
+                return nil
+            }
+            value = host.lowercased()
+        } else {
+            if let cutIndex = value.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" }) {
+                value = String(value[..<cutIndex])
+            }
+            if let atIndex = value.lastIndex(of: "@") {
+                value = String(value[value.index(after: atIndex)...])
+            }
+            if !value.hasPrefix("["), let colonIndex = value.firstIndex(of: ":") {
+                value = String(value[..<colonIndex])
+            }
+        }
+
+        value = normalizeHost(value)
+        while value.hasPrefix(".") {
+            value.removeFirst()
+        }
+
+        guard !value.isEmpty else { return nil }
+
+        if value != "localhost" {
+            guard value.contains(".") else { return nil }
+            let labels = value.split(separator: ".", omittingEmptySubsequences: false)
+            guard labels.allSatisfy({ !$0.isEmpty }) else { return nil }
+        }
+
+        return isWildcard ? "*.\(value)" : value
+    }
+
     /// Matches against a URL or domain string
     public func matches(url: URL) -> Bool {
         guard isEnabled else { return false }
-        guard let host = url.host?.lowercased() else { return false }
+        guard let host = url.host else { return false }
         return matches(host: host)
     }
 
@@ -51,25 +103,24 @@ public struct TargetRule: Identifiable, Codable, Sendable, Equatable {
     public func matches(host: String) -> Bool {
         guard isEnabled else { return false }
         if case .website(let pattern) = kind {
-            let normalizedPattern = pattern.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
-            let normalizedHost = host.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
-
-            // Direct exact match
-            if normalizedHost == normalizedPattern {
-                return true
+            guard let normalizedPattern = Self.normalizeWebsitePattern(pattern) else {
+                return false
+            }
+            let normalizedHost = Self.normalizeHost(host)
+            guard !normalizedHost.isEmpty else {
+                return false
             }
 
-            // Subdomain match: e.g. "x.com" matches "m.x.com" or "twitter.com" matches "mobile.twitter.com"
-            if normalizedHost.hasSuffix("." + normalizedPattern) {
-                return true
-            }
-
-            // Wildcard matching if pattern starts with "*."
+            let targetDomain: String
             if normalizedPattern.hasPrefix("*.") {
-                let suffix = String(normalizedPattern.dropFirst(2))
-                if normalizedHost == suffix || normalizedHost.hasSuffix("." + suffix) {
-                    return true
-                }
+                targetDomain = String(normalizedPattern.dropFirst(2))
+            } else {
+                targetDomain = normalizedPattern
+            }
+
+            // Direct exact match or subdomain match: e.g. "x.com" matches "x.com" and "m.x.com"
+            if normalizedHost == targetDomain || normalizedHost.hasSuffix("." + targetDomain) {
+                return true
             }
         }
         return false

@@ -18,6 +18,9 @@ public final class PreBreakNotificationManager: NSObject, ObservableObject {
 
     private static let warningRequestIdentifier = "com.grasslook.prebreak.warning"
 
+    /// Controls whether pre-break warning notifications play sound.
+    public var isSoundEnabled: Bool = true
+
     /// Called when the user selects Snooze 5m from a pre-break notification.
     public var onSnoozeRequested: (() -> Void)?
 
@@ -26,9 +29,13 @@ public final class PreBreakNotificationManager: NSObject, ObservableObject {
 
     private let logger = Logger(subsystem: "com.grasslook.app", category: "PreBreakNotifications")
     private var isConfigured = false
+    private var warningGeneration: UInt64 = 0
 
     private var isNotificationCenterAvailable: Bool {
-        Bundle.main.bundleURL.pathExtension == "app" && Bundle.main.bundleIdentifier != nil
+        guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else {
+            return false
+        }
+        return Bundle.main.bundleURL.pathExtension == "app" && Bundle.main.bundleIdentifier != nil
     }
 
     private var notificationCenter: UNUserNotificationCenter? {
@@ -100,7 +107,7 @@ public final class PreBreakNotificationManager: NSObject, ObservableObject {
         let content = UNMutableNotificationContent()
         content.title = "\(type.title) in \(roundedSeconds)s"
         content.body = type.guidance
-        content.sound = .default
+        content.sound = isSoundEnabled ? .default : nil
         content.categoryIdentifier = Self.categoryIdentifier
         content.userInfo = ["breakType": type.rawValue]
 
@@ -109,18 +116,25 @@ public final class PreBreakNotificationManager: NSObject, ObservableObject {
             content: content,
             trigger: nil
         )
+        let generation = warningGeneration
 
         Task { @MainActor [weak self] in
+            guard let self, self.warningGeneration == generation else { return }
             do {
                 try await center.add(request)
+                if self.warningGeneration != generation {
+                    center.removePendingNotificationRequests(withIdentifiers: [Self.warningRequestIdentifier])
+                    center.removeDeliveredNotifications(withIdentifiers: [Self.warningRequestIdentifier])
+                }
             } catch {
-                self?.logger.error("Failed to post pre-break warning: \(error.localizedDescription, privacy: .public)")
+                self.logger.error("Failed to post pre-break warning: \(error.localizedDescription, privacy: .public)")
             }
         }
     }
 
     /// Removes any pending or delivered pre-break warning notifications.
     public func clearPendingWarnings() {
+        warningGeneration &+= 1
         guard let center = notificationCenter else { return }
         center.removePendingNotificationRequests(withIdentifiers: [Self.warningRequestIdentifier])
         center.removeDeliveredNotifications(withIdentifiers: [Self.warningRequestIdentifier])
@@ -141,7 +155,8 @@ extension PreBreakNotificationManager: UNUserNotificationCenterDelegate {
         _ center: UNUserNotificationCenter,
         willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
-        [.banner, .sound]
+        let soundEnabled = await MainActor.run { self.isSoundEnabled }
+        return soundEnabled ? [.banner, .sound] : [.banner]
     }
 
     nonisolated public func userNotificationCenter(

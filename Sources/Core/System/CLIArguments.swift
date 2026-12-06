@@ -17,7 +17,9 @@ public enum CLIArguments {
             let rawValue: String?
             if argument.hasPrefix(equalsPrefix) {
                 rawValue = String(argument.dropFirst(equalsPrefix.count))
-            } else if argument == normalizedFlag, arguments.indices.contains(index + 1) {
+            } else if argument == normalizedFlag,
+                      arguments.indices.contains(index + 1),
+                      !arguments[index + 1].hasPrefix("--") {
                 rawValue = arguments[index + 1]
             } else {
                 rawValue = nil

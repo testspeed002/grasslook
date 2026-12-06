@@ -33,7 +33,7 @@ struct BreaksSettingsPane: View {
                     SettingsFormLabel(text: "Eye rest interval:")
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 8) {
-                            Slider(value: minutesBinding(\.microInterval), in: 10...45, step: 5)
+                            Slider(value: microIntervalMinutesBinding, in: 10...45, step: 5)
                                 .frame(width: SettingsFormLayout.sliderWidth)
                                 .accessibilityLabel("Eye rest interval")
                                 .accessibilityValue("\(Int(coordinator.config.microInterval / 60.0)) minutes")
@@ -69,7 +69,7 @@ struct BreaksSettingsPane: View {
                     SettingsFormLabel(text: "Movement interval:")
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 8) {
-                            Slider(value: minutesBinding(\.longInterval), in: 30...120, step: 15)
+                            Slider(value: longIntervalMinutesBinding, in: 30...120, step: 15)
                                 .frame(width: SettingsFormLayout.sliderWidth)
                                 .accessibilityLabel("Movement interval")
                                 .accessibilityValue("\(Int(coordinator.config.longInterval / 60.0)) minutes")
@@ -91,12 +91,15 @@ struct BreaksSettingsPane: View {
                     SettingsFormLabel(text: "Automation:")
                     VStack(alignment: .leading, spacing: 6) {
                         Toggle(
-                            "Pause countdowns when away (idle > 3m)",
+                            "Pause countdowns when away (idle > \(max(1, Int(coordinator.config.idleThreshold / 60)))m)",
                             isOn: coordinator.configBinding(\.smartPauseEnabled)
                         )
                         .toggleStyle(.checkbox)
 
-                        Toggle("Show 30s pre-break warning", isOn: preBreakWarningBinding)
+                        Toggle(
+                            "Show \(max(1, Int(coordinator.config.preBreakWarningLeadSeconds)))s pre-break warning",
+                            isOn: preBreakWarningBinding
+                        )
                             .toggleStyle(.checkbox)
 
                         Toggle("Launch at Login", isOn: launchAtLoginBinding)
@@ -207,6 +210,32 @@ struct BreaksSettingsPane: View {
         .onAppear {
             launchAtLogin.refreshStatus()
         }
+    }
+
+    private var microIntervalMinutesBinding: Binding<Double> {
+        Binding(
+            get: { coordinator.config.microInterval / 60.0 },
+            set: { newMinutes in
+                let newSeconds = newMinutes * 60.0
+                coordinator.updateConfig { config in
+                    config.microInterval = newSeconds
+                    config.longInterval = max(config.longInterval, newSeconds)
+                }
+            }
+        )
+    }
+
+    private var longIntervalMinutesBinding: Binding<Double> {
+        Binding(
+            get: { coordinator.config.longInterval / 60.0 },
+            set: { newMinutes in
+                let newSeconds = newMinutes * 60.0
+                coordinator.updateConfig { config in
+                    config.longInterval = newSeconds
+                    config.microInterval = min(config.microInterval, newSeconds)
+                }
+            }
+        )
     }
 
     private func minutesBinding(_ keyPath: WritableKeyPath<GrasslookConfig, TimeInterval>) -> Binding<Double> {

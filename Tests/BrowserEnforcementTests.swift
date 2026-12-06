@@ -73,7 +73,7 @@ final class BrowserEnforcementTests: XCTestCase {
         XCTAssertNil(focusItems.first(where: { $0.name == "from" }))
         XCTAssertEqual(focusItems.first(where: { $0.name == "locked" })?.value, "focus")
         XCTAssertEqual(focusItems.first(where: { $0.name == "rule" })?.value, "Social Media")
-        XCTAssertNil(BrowserMonitor.shieldReturnURL(from: focusURL))
+        XCTAssertNil(BrowserMonitor.shieldReturnURL(from: focusURL, expectedShieldFileURL: shieldFile))
 
         let curfewURL = try XCTUnwrap(
             BrowserMonitor.buildShieldURL(
@@ -86,23 +86,48 @@ final class BrowserEnforcementTests: XCTestCase {
         let curfewItems = try XCTUnwrap(URLComponents(url: curfewURL, resolvingAgainstBaseURL: false)?.queryItems)
         XCTAssertNil(curfewItems.first(where: { $0.name == "from" }))
         XCTAssertEqual(curfewItems.first(where: { $0.name == "locked" })?.value, "curfew")
-        XCTAssertNil(BrowserMonitor.shieldReturnURL(from: curfewURL))
+        XCTAssertNil(BrowserMonitor.shieldReturnURL(from: curfewURL, expectedShieldFileURL: shieldFile))
     }
 
     func testIsShieldURLAndShieldReturnURLValidation() throws {
+        let expectedShield = URL(fileURLWithPath: "/tmp/Resources/shield.html")
         let unlocked = try XCTUnwrap(URL(string: "file:///tmp/Resources/shield.html?from=https%3A%2F%2Fx.com%2Fhome&rule=X"))
+        let spoofed = try XCTUnwrap(URL(string: "file:///tmp/spoofed/shield.html?from=https%3A%2F%2Fx.com%2Fhome&rule=X"))
         let focusLocked = try XCTUnwrap(URL(string: "file:///tmp/Resources/shield.html?from=https%3A%2F%2Fx.com%2Fhome&locked=focus"))
         let unsafeFrom = try XCTUnwrap(URL(string: "file:///tmp/Resources/shield.html?from=javascript:alert(1)"))
         let otherFile = URL(fileURLWithPath: "/tmp/index.html")
         let webURL = try XCTUnwrap(URL(string: "https://x.com/home"))
 
-        XCTAssertTrue(BrowserMonitor.isShieldURL(unlocked))
-        XCTAssertEqual(BrowserMonitor.shieldReturnURL(from: unlocked)?.absoluteString, "https://x.com/home")
-        XCTAssertNil(BrowserMonitor.shieldReturnURL(from: focusLocked))
-        XCTAssertNil(BrowserMonitor.shieldReturnURL(from: unsafeFrom))
-        XCTAssertFalse(BrowserMonitor.isShieldURL(otherFile))
-        XCTAssertNil(BrowserMonitor.shieldReturnURL(from: otherFile))
-        XCTAssertFalse(BrowserMonitor.isShieldURL(webURL))
+        XCTAssertTrue(BrowserMonitor.isShieldURL(unlocked, expectedShieldFileURL: expectedShield))
+        XCTAssertEqual(
+            BrowserMonitor.shieldReturnURL(from: unlocked, expectedShieldFileURL: expectedShield)?.absoluteString,
+            "https://x.com/home"
+        )
+        XCTAssertFalse(BrowserMonitor.isShieldURL(spoofed, expectedShieldFileURL: expectedShield))
+        XCTAssertNil(BrowserMonitor.shieldReturnURL(from: spoofed, expectedShieldFileURL: expectedShield))
+        XCTAssertNil(BrowserMonitor.shieldReturnURL(from: focusLocked, expectedShieldFileURL: expectedShield))
+        XCTAssertNil(BrowserMonitor.shieldReturnURL(from: unsafeFrom, expectedShieldFileURL: expectedShield))
+        XCTAssertFalse(BrowserMonitor.isShieldURL(otherFile, expectedShieldFileURL: expectedShield))
+        XCTAssertNil(BrowserMonitor.shieldReturnURL(from: otherFile, expectedShieldFileURL: expectedShield))
+        XCTAssertFalse(BrowserMonitor.isShieldURL(webURL, expectedShieldFileURL: expectedShield))
+
+        if let bundleShield = Bundle.main.url(forResource: "shield", withExtension: "html") {
+            XCTAssertTrue(BrowserMonitor.isShieldURL(bundleShield))
+            XCTAssertFalse(BrowserMonitor.isShieldURL(spoofed))
+        }
+    }
+
+    func testNormalizeURLStringHandlesUppercaseSchemes() {
+        let upperHTTP = BrowserMonitor.normalizeURLString("HTTP://EXAMPLE.COM")
+        XCTAssertEqual(upperHTTP?.scheme?.lowercased(), "http")
+        XCTAssertEqual(upperHTTP?.host?.lowercased(), "example.com")
+
+        let upperHTTPS = BrowserMonitor.normalizeURLString("HTTPS://X.COM/home")
+        XCTAssertEqual(upperHTTPS?.scheme?.lowercased(), "https")
+        XCTAssertEqual(upperHTTPS?.host?.lowercased(), "x.com")
+
+        let bareHost = BrowserMonitor.normalizeURLString("example.com/path")
+        XCTAssertEqual(bareHost?.absoluteString, "https://example.com/path")
     }
 
     func testBuildShieldURLOmitsUnsafeBlockedURLScheme() throws {
@@ -246,6 +271,9 @@ final class BrowserEnforcementTests: XCTestCase {
         XCTAssertTrue(html.contains("shield-bg.jpg"), "Resources/shield.html should reference relative shield-bg.jpg")
         XCTAssertTrue(html.contains("http:") && html.contains("https:"), "Resources/shield.html must validate http/https schemes")
         XCTAssertTrue(html.contains("locked") && html.contains("\"curfew\"") && html.contains("\"focus\""), "Resources/shield.html must handle focus and curfew lock modes")
+        XCTAssertFalse(html.contains("Math.min(30"), "Resources/shield.html must not silently cap delay at 30s")
+        XCTAssertTrue(html.contains("Session ended. Close this tab and open the site again."), "Resources/shield.html must not advise reloading a locked shield tab")
+        XCTAssertFalse(html.contains("id=\"unlock-status\" class=\"unlock-status\" aria-live=\"polite\""), "Resources/shield.html must not spam VoiceOver every second on #unlock-status")
     }
 
     // MARK: - MockBrowserMonitor Async Extraction & Enforcement
@@ -265,9 +293,6 @@ final class BrowserEnforcementTests: XCTestCase {
         await mock.registerCustomBrowser(bundleIdentifier: "com.custom.browser")
         let isCustomSupported = await mock.isSupportedBrowser(bundleIdentifier: "com.custom.browser")
         XCTAssertTrue(isCustomSupported)
-
-        let customProfile = await mock.browserProfile(for: "com.custom.browser")
-        XCTAssertNotNil(customProfile)
 
         let extracted = await mock.extractActiveURL(from: NSRunningApplication.current)
         XCTAssertEqual(extracted, targetURL)

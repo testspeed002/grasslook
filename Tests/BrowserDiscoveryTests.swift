@@ -158,15 +158,6 @@ final class BrowserDiscoveryTests: XCTestCase {
         )
         XCTAssertEqual(BrowserDiscovery().inspectBundle(at: electronApp)?.engine, .electron)
 
-        let dualCEFWebKitApp = try makeSyntheticApp(
-            folderName: "SynthDualCEF.app",
-            bundleIdentifier: "com.example.dualcef",
-            displayName: "SynthDualCEF",
-            frameworks: ["Chromium Embedded Framework.framework"],
-            macOSFiles: ["SynthDualCEF": Data("linked /System/Library/Frameworks/WebKit.framework".utf8)]
-        )
-        XCTAssertEqual(BrowserDiscovery().inspectBundle(at: dualCEFWebKitApp)?.engine, .dualCEFWebKit)
-
         let cefNativeApp = try makeSyntheticApp(
             folderName: "SynthCEFNative.app",
             bundleIdentifier: "com.example.cefnative",
@@ -184,14 +175,14 @@ final class BrowserDiscoveryTests: XCTestCase {
         )
         XCTAssertEqual(BrowserDiscovery().inspectBundle(at: geckoApp)?.engine, .gecko)
 
-        let ladybirdApp = try makeSyntheticApp(
-            folderName: "SynthLadybird.app",
-            bundleIdentifier: "com.example.ladybird",
-            displayName: "SynthLadybird",
-            frameworks: ["LibWeb.framework"],
-            macOSFiles: ["Ladybird": Data()]
-        )
-        XCTAssertEqual(BrowserDiscovery().inspectBundle(at: ladybirdApp)?.engine, .ladybird)
+        for chromiumBundleID in ["com.eloston.ungoogled-chromium", "com.alex313031.thorium", "com.srware.iron"] {
+            let knownChromiumApp = try makeSyntheticApp(
+                folderName: "\(chromiumBundleID).app",
+                bundleIdentifier: chromiumBundleID,
+                displayName: chromiumBundleID
+            )
+            XCTAssertEqual(BrowserDiscovery().inspectBundle(at: knownChromiumApp)?.engine, .chromium)
+        }
 
         let unknownApp = try makeSyntheticApp(
             folderName: "SynthUnknown.app",
@@ -294,9 +285,11 @@ final class BrowserDiscoveryTests: XCTestCase {
         XCTAssertEqual(discovery.profile(for: "COM.ACME.INTERNALBROWSER")?.engine, .webkit)
 
         discovery.setCustomBrowsers([])
+        XCTAssertFalse(discovery.isBrowser(bundleIdentifier: "com.acme.InternalBrowser"))
+        XCTAssertNil(discovery.profile(for: "com.acme.InternalBrowser"))
         XCTAssertFalse(discovery.isBrowser(bundleIdentifier: "com.other.browser"))
 
-        XCTAssertEqual(counter.current(), 2)
+        XCTAssertEqual(counter.current(), 3)
     }
 
     // MARK: - Host Bundle Checks (Guarded for CI)
@@ -326,7 +319,7 @@ final class BrowserDiscoveryTests: XCTestCase {
             ),
             (
                 ["/Applications/yab.app"],
-                .dualCEFWebKit,
+                .cefNative,
                 nil
             ),
         ]

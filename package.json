@@ -6,8 +6,12 @@
   "bin": {
     "grasslook": "./npm/bin/grasslook.js"
   },
+  "files": [
+    "npm/bin/",
+    "npm/scripts/",
+    "npm/app/Grasslook.app.tar.gz"
+  ],
   "scripts": {
-    "install": "node ./npm/scripts/postinstall.js",
     "postinstall": "node ./npm/scripts/postinstall.js",
     "build": "bash ./build_and_package.sh",
     "start": "node ./npm/bin/grasslook.js",

@@ -20,6 +20,7 @@ public enum AppActivationPolicy {
         count = max(0, count - 1)
         guard count == 0 else { return }
         Task { @MainActor in
+            guard count == 0 else { return }
             NSApp.setActivationPolicy(.accessory)
         }
     }
@@ -47,17 +48,28 @@ public final class SettingsWindowController: NSObject, NSWindowDelegate, NSToolb
     }
 
     /// Presents the native preferences window for the given coordinator and optional initial tab.
-    public func show(coordinator: GrasslookCoordinator, initialTab: SettingsTab = .breaks) {
+    public func show(coordinator: GrasslookCoordinator, initialTab: SettingsTab? = nil) {
         if let existing = window, self.coordinator === coordinator {
-            if selectedTab != initialTab {
-                selectTab(initialTab, animated: false)
+            if let requestedTab = initialTab, selectedTab != requestedTab {
+                selectTab(requestedTab, animated: false)
             }
             enterActivationIfNeeded()
             existing.makeKeyAndOrderFront(nil)
             return
         }
 
-        let settingsWindow = makeSettingsWindow(coordinator: coordinator, initialTab: initialTab)
+        if let previousWindow = window {
+            previousWindow.close()
+            self.window = nil
+            self.hostingController = nil
+            if isActivationEntered {
+                isActivationEntered = false
+                AppActivationPolicy.leave()
+            }
+        }
+
+        let resolvedTab = initialTab ?? .breaks
+        let settingsWindow = makeSettingsWindow(coordinator: coordinator, initialTab: resolvedTab)
         enterActivationIfNeeded()
         settingsWindow.makeKeyAndOrderFront(nil)
     }

@@ -5,43 +5,82 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 
-function main() {
-  if (process.platform !== 'darwin') {
-    console.warn('⚠️  Grasslook is designed specifically for macOS (Sonoma / Sequoia).');
-    return;
-  }
+function installIntoDirectory(bundledArchive, destDir) {
+  fs.mkdirSync(destDir, { recursive: true });
+  const stagingDir = fs.mkdtempSync(path.join(destDir, '.grasslook-install-'));
+  const targetApp = path.join(destDir, 'Grasslook.app');
+  const extractedApp = path.join(stagingDir, 'Grasslook.app');
+  const backupApp = path.join(stagingDir, 'Grasslook.app.backup');
+  let movedExistingToBackup = false;
 
-  const bundledArchive = path.join(__dirname, '../app/Grasslook.app.tar.gz');
-  const targetDir = '/Applications';
-  const targetApp = path.join(targetDir, 'Grasslook.app');
-  const userFallbackDir = path.join(os.homedir(), '.grasslook');
-  const userFallbackApp = path.join(userFallbackDir, 'Grasslook.app');
+  try {
+    execFileSync('tar', ['-xzf', bundledArchive, '-C', stagingDir]);
 
-  if (fs.existsSync(bundledArchive)) {
-    try {
-      console.log('==> Installing Grasslook into /Applications...');
-      if (fs.existsSync(targetApp)) {
-        try { fs.rmSync(targetApp, { recursive: true, force: true }); } catch (_) {}
-      }
-      execFileSync('tar', ['-xzf', bundledArchive, '-C', targetDir]);
-      console.log('🌱 Grasslook installed successfully to /Applications/Grasslook.app');
-      return;
-    } catch (err) {
-      console.log('==> Standard /Applications write failed, installing to ~/.grasslook/ ...');
-      if (!fs.existsSync(userFallbackDir)) {
-        fs.mkdirSync(userFallbackDir, { recursive: true });
-      }
-      if (fs.existsSync(userFallbackApp)) {
-        try { fs.rmSync(userFallbackApp, { recursive: true, force: true }); } catch (_) {}
-      }
-      execFileSync('tar', ['-xzf', bundledArchive, '-C', userFallbackDir]);
-      console.log(`🌱 Grasslook installed successfully to ${userFallbackApp}`);
-      return;
+    if (!fs.existsSync(extractedApp)) {
+      throw new Error(`Archive ${bundledArchive} did not contain Grasslook.app`);
     }
-  } else {
-    console.log('ℹ️  Pre-bundled archive not present in npm tarball.');
-    console.log('    Grasslook will launch using your locally built or installed application.');
+
+    if (fs.existsSync(targetApp)) {
+      fs.renameSync(targetApp, backupApp);
+      movedExistingToBackup = true;
+    }
+
+    try {
+      fs.renameSync(extractedApp, targetApp);
+    } catch (swapErr) {
+      if (movedExistingToBackup && fs.existsSync(backupApp) && !fs.existsSync(targetApp)) {
+        try {
+          fs.renameSync(backupApp, targetApp);
+        } catch (_) {}
+      }
+      throw swapErr;
+    }
+
+    return targetApp;
+  } finally {
+    try {
+      fs.rmSync(stagingDir, { recursive: true, force: true });
+    } catch (_) {}
   }
 }
 
-main();
+function installApp() {
+  if (process.platform !== 'darwin') {
+    console.warn('⚠️  Grasslook is designed specifically for macOS (Sonoma / Sequoia).');
+    return null;
+  }
+
+  const bundledArchive = path.join(__dirname, '../app/Grasslook.app.tar.gz');
+  if (!fs.existsSync(bundledArchive)) {
+    console.log('ℹ️  Pre-bundled archive not present in npm tarball.');
+    console.log('    Grasslook will launch using your locally built or installed application.');
+    return null;
+  }
+
+  const destinations = ['/Applications', path.join(os.homedir(), '.grasslook')];
+  let lastError = null;
+
+  for (const destDir of destinations) {
+    try {
+      if (destDir === '/Applications') {
+        console.log('==> Installing Grasslook into /Applications...');
+      }
+      const installedApp = installIntoDirectory(bundledArchive, destDir);
+      console.log(`🌱 Grasslook installed successfully to ${installedApp}`);
+      return installedApp;
+    } catch (err) {
+      lastError = err;
+      if (destDir === '/Applications') {
+        console.log('==> Standard /Applications write failed, installing to ~/.grasslook/ ...');
+      }
+    }
+  }
+
+  throw lastError;
+}
+
+module.exports = { installApp };
+
+if (require.main === module) {
+  installApp();
+}

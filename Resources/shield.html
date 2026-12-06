@@ -293,7 +293,7 @@
       <p id="subtitle" class="subtitle">
         This tab was paused to help you stay intentional with your attention and rest your eyes.
       </p>
-      <div id="unlock-status" class="unlock-status" aria-live="polite"></div>
+      <div id="unlock-status" class="unlock-status"></div>
       <div id="rule-badge" class="rule-badge"></div>
       <div id="actions" class="actions">
         <span id="hint" class="hint">Close this tab when you are ready to return to your work.</span>
@@ -348,7 +348,7 @@
 
       function parseDelaySeconds(rawValue) {
         var parsed = parsePositiveNumber(rawValue);
-        return Number.isFinite(parsed) ? Math.min(30, Math.ceil(parsed)) : 0;
+        return Number.isFinite(parsed) ? Math.ceil(parsed) : 0;
       }
 
       function formatRemainingDuration(remainingMs) {
@@ -417,13 +417,17 @@
         var isLateNight = hour >= 22 || hour < 6;
         var scrim = document.getElementById("scrim");
         var clockEl = document.getElementById("night-clock");
+        var showDuskClock;
         var useDuskScrim;
 
         if (duskParam === "1") {
+          showDuskClock = true;
           useDuskScrim = true;
         } else if (duskParam === "0") {
+          showDuskClock = false;
           useDuskScrim = isCurfewLocked;
         } else {
+          showDuskClock = isLateNight;
           useDuskScrim = isLateNight || isCurfewLocked;
         }
 
@@ -433,7 +437,7 @@
           scrim.classList.remove("dusk");
         }
 
-        if (isLateNight) {
+        if (showDuskClock) {
           clockEl.classList.add("visible");
           clockEl.textContent = "Local time: " + now.toLocaleTimeString([], {
             hour: "numeric",
@@ -477,7 +481,7 @@
         function renderUnlockStatus() {
           var remaining = untilMs - Date.now();
           if (remaining <= 0) {
-            unlockStatusEl.textContent = "Session ended. You can close or reload this tab.";
+            unlockStatusEl.textContent = "Session ended. Close this tab and open the site again.";
             if (countdownTimerId !== null) {
               window.clearInterval(countdownTimerId);
               countdownTimerId = null;
@@ -511,37 +515,42 @@
         if (safeReturnURL) {
           var actions = document.getElementById("actions");
           var link = document.createElement("a");
-          var remainingDelay = parseDelaySeconds(params.get("delay"));
+          var initialDelay = parseDelaySeconds(params.get("delay"));
           var continueLabel = "Continue to " + safeReturnURL.hostname;
 
           link.className = "return-link";
-          link.setAttribute("href", safeReturnURL.href);
           link.setAttribute("rel", "noopener noreferrer");
 
-          link.addEventListener("click", function (event) {
-            if (remainingDelay > 0) {
-              event.preventDefault();
-            }
-          });
+          if (initialDelay > 0) {
+            var unlockDeadlineMs = Date.now() + initialDelay * 1000;
+            var remainingDelay = initialDelay;
+            var delayTimerId = null;
 
-          if (remainingDelay > 0) {
             link.classList.add("disabled");
             link.setAttribute("aria-disabled", "true");
             link.textContent = "Take a breath (" + remainingDelay + "s)...";
 
-            var delayTimerId = window.setInterval(function () {
-              remainingDelay -= 1;
-              if (remainingDelay > 0) {
+            function updateDelayCountdown() {
+              var remainingMs = unlockDeadlineMs - Date.now();
+              if (remainingMs > 0) {
+                remainingDelay = Math.ceil(remainingMs / 1000);
                 link.textContent = "Take a breath (" + remainingDelay + "s)...";
               } else {
                 remainingDelay = 0;
+                link.setAttribute("href", safeReturnURL.href);
                 link.classList.remove("disabled");
                 link.removeAttribute("aria-disabled");
                 link.textContent = continueLabel;
-                window.clearInterval(delayTimerId);
+                if (delayTimerId !== null) {
+                  window.clearInterval(delayTimerId);
+                  delayTimerId = null;
+                }
               }
-            }, 1000);
+            }
+
+            delayTimerId = window.setInterval(updateDelayCountdown, 250);
           } else {
+            link.setAttribute("href", safeReturnURL.href);
             link.textContent = continueLabel;
           }
 

@@ -50,7 +50,6 @@ public enum BrowserEnforcementResult: Sendable, Equatable {
 /// Asynchronous interface for inspecting active browser URLs and enforcing blocks.
 public protocol BrowserMonitorProtocol: Sendable {
     func isSupportedBrowser(bundleIdentifier: String) async -> Bool
-    func browserProfile(for bundleIdentifier: String) async -> BrowserProfile?
     func registerCustomBrowser(bundleIdentifier: String) async
     func extractActiveURL(from application: NSRunningApplication) async -> URL?
     func enforceBlock(on application: NSRunningApplication, options: BrowserEnforcementOptions) async -> BrowserEnforcementResult
@@ -81,11 +80,6 @@ public final class BrowserMonitor: BrowserMonitorProtocol, Sendable {
         discovery.isBrowser(bundleIdentifier: bundleIdentifier)
     }
 
-    /// Returns the resolved browser profile for the given bundle identifier, if recognized.
-    public func browserProfile(for bundleIdentifier: String) async -> BrowserProfile? {
-        discovery.profile(for: bundleIdentifier)
-    }
-
     /// Registers an additional browser bundle identifier at runtime.
     public func registerCustomBrowser(bundleIdentifier: String) async {
         discovery.registerCustomBrowser(bundleIdentifier: bundleIdentifier)
@@ -101,7 +95,8 @@ public final class BrowserMonitor: BrowserMonitorProtocol, Sendable {
         if profile.scriptingDialect.isScriptable {
             if let scriptURL = await worker.extractURL(
                 bundleIdentifier: profile.bundleIdentifier,
-                dialect: profile.scriptingDialect
+                dialect: profile.scriptingDialect,
+                expectedShieldFileURL: shieldResourceURL
             ) {
                 return scriptURL
             }
@@ -110,7 +105,8 @@ public final class BrowserMonitor: BrowserMonitorProtocol, Sendable {
         return await worker.extractURLViaAccessibility(
             pid: application.processIdentifier,
             requiresManualAccessibility: profile.requiresManualAccessibility,
-            requiresEnhancedUserInterface: profile.requiresEnhancedUserInterface
+            requiresEnhancedUserInterface: profile.requiresEnhancedUserInterface,
+            expectedShieldFileURL: shieldResourceURL
         )
     }
 
@@ -161,7 +157,7 @@ public final class BrowserMonitor: BrowserMonitorProtocol, Sendable {
 
         if options.sendCmdWToNonScriptable && AXIsProcessTrusted() {
             let isFrontmost = await MainActor.run { application.isActive }
-            if isFrontmost, await worker.sendCmdWShortcut() {
+            if isFrontmost, await worker.sendCmdWShortcut(to: application.processIdentifier) {
                 return .sentCmdW
             }
         }
@@ -221,14 +217,30 @@ public final class BrowserMonitor: BrowserMonitorProtocol, Sendable {
         return components.url
     }
 
-    /// Returns true if `url` points to a local `shield.html` resource.
-    public static func isShieldURL(_ url: URL) -> Bool {
-        url.isFileURL && url.lastPathComponent.lowercased() == "shield.html"
+    /// Returns true if `url` points to Grasslook's local `shield.html` resource.
+    public static func isShieldURL(
+        _ url: URL,
+        expectedShieldFileURL: URL? = nil
+    ) -> Bool {
+        guard url.isFileURL, url.lastPathComponent.lowercased() == "shield.html" else {
+            return false
+        }
+        guard let expected = expectedShieldFileURL ?? Bundle.main.url(forResource: "shield", withExtension: "html") else {
+            return true
+        }
+        return canonicalFilePath(for: url) == canonicalFilePath(for: expected)
+    }
+
+    private static func canonicalFilePath(for url: URL) -> String {
+        url.resolvingSymlinksInPath().standardizedFileURL.path
     }
 
     /// Extracts the validated `from` destination from an unlocked `shield.html` URL.
-    public static func shieldReturnURL(from shieldURL: URL) -> URL? {
-        guard isShieldURL(shieldURL),
+    public static func shieldReturnURL(
+        from shieldURL: URL,
+        expectedShieldFileURL: URL? = nil
+    ) -> URL? {
+        guard isShieldURL(shieldURL, expectedShieldFileURL: expectedShieldFileURL),
               let components = URLComponents(url: shieldURL, resolvingAgainstBaseURL: false) else {
             return nil
         }
@@ -240,6 +252,32 @@ public final class BrowserMonitor: BrowserMonitorProtocol, Sendable {
         }
         let fromValue = items.first(where: { $0.name == "from" })?.value
         return validatedReturnURL(from: fromValue)
+    }
+
+    /// Normalizes a raw browser URL string from AppleScript or Accessibility APIs.
+    internal static func normalizeURLString(
+        _ raw: String,
+        expectedShieldFileURL: URL? = nil
+    ) -> URL? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        let lowercased = trimmed.lowercased()
+        if lowercased.hasPrefix("http://") || lowercased.hasPrefix("https://") {
+            return URL(string: trimmed)
+        }
+
+        if lowercased.hasPrefix("file://"),
+           let fileURL = URL(string: trimmed),
+           isShieldURL(fileURL, expectedShieldFileURL: expectedShieldFileURL) {
+            return fileURL
+        }
+
+        if trimmed.contains(".") && !trimmed.contains(" ") && !trimmed.contains("://") {
+            return URL(string: "https://" + trimmed)
+        }
+
+        return nil
     }
 
     /// Validates that a raw return URL uses `http:` or `https:` and includes a non-empty host.
@@ -273,7 +311,11 @@ private actor BrowserMonitorWorker {
     private var scriptCache: [ScriptCacheKey: NSAppleScript] = [:]
     private let logger = Logger(subsystem: "com.grasslook.app", category: "BrowserMonitor")
 
-    func extractURL(bundleIdentifier: String, dialect: AppleScriptDialect) -> URL? {
+    func extractURL(
+        bundleIdentifier: String,
+        dialect: AppleScriptDialect,
+        expectedShieldFileURL: URL? = nil
+    ) -> URL? {
         guard dialect.isScriptable else { return nil }
         let key = ScriptCacheKey(
             bundleIdentifier: bundleIdentifier.lowercased(),
@@ -292,7 +334,7 @@ private actor BrowserMonitorWorker {
         }
 
         guard let rawURL = result.stringValue else { return nil }
-        return Self.normalizeURLString(rawURL)
+        return BrowserMonitor.normalizeURLString(rawURL, expectedShieldFileURL: expectedShieldFileURL)
     }
 
     func redirectActiveTab(
@@ -307,22 +349,26 @@ private actor BrowserMonitorWorker {
         switch dialect {
         case .chromiumActiveTab:
             source = """
-            tell application id "\(escapedBundleID)"
-                if (count of windows) > 0 then
-                    set URL of active tab of front window to "\(escapedURL)"
-                    return true
-                end if
-            end tell
+            if application id "\(escapedBundleID)" is running then
+                tell application id "\(escapedBundleID)"
+                    if (count of windows) > 0 then
+                        set URL of active tab of front window to "\(escapedURL)"
+                        return true
+                    end if
+                end tell
+            end if
             return false
             """
         case .safariCurrentTab:
             source = """
-            tell application id "\(escapedBundleID)"
-                if (count of windows) > 0 then
-                    set URL of current tab of front window to "\(escapedURL)"
-                    return true
-                end if
-            end tell
+            if application id "\(escapedBundleID)" is running then
+                tell application id "\(escapedBundleID)"
+                    if (count of windows) > 0 then
+                        set URL of current tab of front window to "\(escapedURL)"
+                        return true
+                    end if
+                end tell
+            end if
             return false
             """
         case .documentURL, .none:
@@ -362,9 +408,11 @@ private actor BrowserMonitorWorker {
     func extractURLViaAccessibility(
         pid: pid_t,
         requiresManualAccessibility: Bool,
-        requiresEnhancedUserInterface: Bool
+        requiresEnhancedUserInterface: Bool,
+        expectedShieldFileURL: URL? = nil
     ) -> URL? {
         let appElement = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(appElement, 0.5)
 
         if requiresManualAccessibility {
             AXUIElementSetAttributeValue(appElement, "AXManualAccessibility" as CFString, kCFBooleanTrue)
@@ -378,20 +426,25 @@ private actor BrowserMonitorWorker {
         }
 
         if let docString = copyStringAttribute("AXDocument" as CFString, from: windowElement),
-           let url = Self.normalizeURLString(docString) {
+           let url = BrowserMonitor.normalizeURLString(docString, expectedShieldFileURL: expectedShieldFileURL) {
             return url
         }
 
         if let windowURLString = copyStringAttribute("AXURL" as CFString, from: windowElement),
-           let url = Self.normalizeURLString(windowURLString) {
+           let url = BrowserMonitor.normalizeURLString(windowURLString, expectedShieldFileURL: expectedShieldFileURL) {
             return url
         }
 
-        return boundedBFSURL(in: windowElement, maxDepth: 8, maxNodes: 120)
+        return boundedBFSURL(
+            in: windowElement,
+            maxDepth: 8,
+            maxNodes: 120,
+            expectedShieldFileURL: expectedShieldFileURL
+        )
     }
 
-    func sendCmdWShortcut() -> Bool {
-        guard let source = CGEventSource(stateID: .hidSystemState) else {
+    func sendCmdWShortcut(to pid: pid_t) -> Bool {
+        guard let source = CGEventSource(stateID: .privateState) else {
             return false
         }
         let wKeyCode: CGKeyCode = 13
@@ -401,8 +454,8 @@ private actor BrowserMonitorWorker {
         }
         keyDown.flags = .maskCommand
         keyUp.flags = .maskCommand
-        keyDown.post(tap: .cghidEventTap)
-        keyUp.post(tap: .cghidEventTap)
+        keyDown.postToPid(pid)
+        keyUp.postToPid(pid)
         return true
     }
 
@@ -428,29 +481,35 @@ private actor BrowserMonitorWorker {
         switch dialect {
         case .safariCurrentTab:
             return """
-            tell application id "\(escapedID)"
-                if (count of windows) > 0 then
-                    return URL of current tab of front window
-                end if
-            end tell
+            if application id "\(escapedID)" is running then
+                tell application id "\(escapedID)"
+                    if (count of windows) > 0 then
+                        return URL of current tab of front window
+                    end if
+                end tell
+            end if
             """
         case .chromiumActiveTab:
             return """
-            tell application id "\(escapedID)"
-                if (count of windows) > 0 then
-                    return URL of active tab of front window
-                end if
-            end tell
+            if application id "\(escapedID)" is running then
+                tell application id "\(escapedID)"
+                    if (count of windows) > 0 then
+                        return URL of active tab of front window
+                    end if
+                end tell
+            end if
             """
         case .documentURL:
             return """
-            tell application id "\(escapedID)"
-                if (count of documents) > 0 then
-                    return URL of document 1
-                else if (count of windows) > 0 then
-                    return URL of front window
-                end if
-            end tell
+            if application id "\(escapedID)" is running then
+                tell application id "\(escapedID)"
+                    if (count of documents) > 0 then
+                        return URL of document 1
+                    else if (count of windows) > 0 then
+                        return URL of front window
+                    end if
+                end tell
+            end if
             """
         case .none:
             return ""
@@ -462,40 +521,46 @@ private actor BrowserMonitorWorker {
         switch dialect {
         case .safariCurrentTab:
             return """
-            tell application id "\(escapedID)"
-                if (count of windows) > 0 then
-                    tell front window
-                        set targetTab to current tab
-                        make new tab with properties {URL:"about:blank"}
-                        close targetTab
-                        return true
-                    end tell
-                end if
-            end tell
+            if application id "\(escapedID)" is running then
+                tell application id "\(escapedID)"
+                    if (count of windows) > 0 then
+                        tell front window
+                            set targetTab to current tab
+                            make new tab with properties {URL:"about:blank"}
+                            close targetTab
+                            return true
+                        end tell
+                    end if
+                end tell
+            end if
             return false
             """
         case .chromiumActiveTab:
             return """
-            tell application id "\(escapedID)"
-                if (count of windows) > 0 then
-                    tell front window
-                        set targetTab to active tab
-                        make new tab at end of tabs with properties {URL:"about:blank"}
-                        close targetTab
-                        return true
-                    end tell
-                end if
-            end tell
+            if application id "\(escapedID)" is running then
+                tell application id "\(escapedID)"
+                    if (count of windows) > 0 then
+                        tell front window
+                            set targetTab to active tab
+                            make new tab at end of tabs with properties {URL:"about:blank"}
+                            close targetTab
+                            return true
+                        end tell
+                    end if
+                end tell
+            end if
             return false
             """
         case .documentURL:
             return """
-            tell application id "\(escapedID)"
-                if (count of documents) > 0 then
-                    set URL of document 1 to "about:blank"
-                    return true
-                end if
-            end tell
+            if application id "\(escapedID)" is running then
+                tell application id "\(escapedID)"
+                    if (count of documents) > 0 then
+                        set URL of document 1 to "about:blank"
+                        return true
+                    end if
+                end tell
+            end if
             return false
             """
         case .none:
@@ -521,7 +586,12 @@ private actor BrowserMonitorWorker {
 
     // MARK: - Accessibility BFS Helpers
 
-    private func boundedBFSURL(in rootWindow: AXUIElement, maxDepth: Int, maxNodes: Int) -> URL? {
+    private func boundedBFSURL(
+        in rootWindow: AXUIElement,
+        maxDepth: Int,
+        maxNodes: Int,
+        expectedShieldFileURL: URL? = nil
+    ) -> URL? {
         var queue: [(element: AXUIElement, depth: Int)] = [(rootWindow, 0)]
         var head = 0
         var visited = 0
@@ -536,21 +606,21 @@ private actor BrowserMonitorWorker {
 
             if role == "AXWebArea",
                let webAreaURL = copyStringAttribute("AXURL" as CFString, from: element),
-               let url = Self.normalizeURLString(webAreaURL) {
+               let url = BrowserMonitor.normalizeURLString(webAreaURL, expectedShieldFileURL: expectedShieldFileURL) {
                 return url
             }
 
             let domID = copyStringAttribute("AXDOMIdentifier" as CFString, from: element)
             if domID == "urlbar-input",
                let rawValue = copyStringAttribute(kAXValueAttribute as CFString, from: element),
-               let url = Self.normalizeURLString(rawValue) {
+               let url = BrowserMonitor.normalizeURLString(rawValue, expectedShieldFileURL: expectedShieldFileURL) {
                 return url
             }
 
             if addressFieldCandidate == nil,
                role == (kAXTextFieldRole as String) || role == (kAXComboBoxRole as String),
                let rawValue = copyStringAttribute(kAXValueAttribute as CFString, from: element),
-               let url = Self.normalizeURLString(rawValue) {
+               let url = BrowserMonitor.normalizeURLString(rawValue, expectedShieldFileURL: expectedShieldFileURL) {
                 addressFieldCandidate = url
             }
 
@@ -592,27 +662,6 @@ private actor BrowserMonitorWorker {
         if let urlValue = value as? URL {
             return urlValue.absoluteString
         }
-        return nil
-    }
-
-    private static func normalizeURLString(_ raw: String) -> URL? {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-
-        if trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://") {
-            return URL(string: trimmed)
-        }
-
-        if trimmed.hasPrefix("file://"),
-           let fileURL = URL(string: trimmed),
-           BrowserMonitor.isShieldURL(fileURL) {
-            return fileURL
-        }
-
-        if trimmed.contains(".") && !trimmed.contains(" ") && !trimmed.contains("://") {
-            return URL(string: "https://" + trimmed)
-        }
-
         return nil
     }
 }

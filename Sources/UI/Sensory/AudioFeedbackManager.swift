@@ -13,10 +13,10 @@ public protocol AudioFeedbackProtocol: AnyObject {
 @MainActor
 public final class AudioFeedbackManager: ObservableObject, AudioFeedbackProtocol {
     @Published public var isSoundEnabled: Bool = true
-    @Published public var volume: Float = 0.6
-    @Published public var breathingSoundName: String = "Breeze"
+    @Published public var volume: Float = 0.7
+    @Published public var breathingSoundName: String = "Blow"
 
-    public init(isSoundEnabled: Bool = true, volume: Float = 0.6, breathingSoundName: String = "Breeze") {
+    public init(isSoundEnabled: Bool = true, volume: Float = 0.7, breathingSoundName: String = "Blow") {
         self.isSoundEnabled = isSoundEnabled
         self.volume = volume
         self.breathingSoundName = breathingSoundName
@@ -24,29 +24,30 @@ public final class AudioFeedbackManager: ObservableObject, AudioFeedbackProtocol
 
     public func playBreakStartChime() {
         guard isSoundEnabled else { return }
-        if let sound = NSSound(named: "Glass") {
-            sound.volume = volume
-            sound.play()
-        }
+        playSystemSound(named: "Glass")
     }
 
     public func playBreakEndChime() {
         guard isSoundEnabled else { return }
-        if let sound = NSSound(named: "Hero") {
-            sound.volume = volume
-            sound.play()
-        }
+        playSystemSound(named: "Hero")
     }
 
     public func playBreathingCue() {
         guard isSoundEnabled else { return }
-        // Play Breeze sound cue, with graceful fallback to system airy Blow chime if Breeze is not bundled
-        if let sound = NSSound(named: breathingSoundName) {
-            sound.volume = volume
-            sound.play()
-        } else if let fallback = NSSound(named: "Blow") ?? NSSound(named: "Tink") {
-            fallback.volume = volume
-            fallback.play()
+        if !playSystemSound(named: breathingSoundName) {
+            if !playSystemSound(named: "Blow") {
+                playSystemSound(named: "Tink")
+            }
         }
+    }
+
+    @discardableResult
+    private func playSystemSound(named name: String) -> Bool {
+        guard let base = NSSound(named: NSSound.Name(name)),
+              let sound = base.copy() as? NSSound else {
+            return false
+        }
+        sound.volume = volume
+        return sound.play()
     }
 }

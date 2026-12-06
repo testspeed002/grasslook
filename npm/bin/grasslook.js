@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 
-const { execSync, execFileSync } = require('child_process');
+const { execFileSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const { installApp } = require('../scripts/postinstall.js');
 
 function findAppPath() {
   const standardPath = '/Applications/Grasslook.app';
@@ -31,7 +32,11 @@ function findAppPath() {
 
 function getRunningPID() {
   try {
-    const output = execSync('pgrep -f "Grasslook.app/Contents/MacOS/Grasslook"', { encoding: 'utf8' }).trim();
+    const output = execFileSync(
+      'pgrep',
+      ['-f', 'Grasslook.app/Contents/MacOS/Grasslook'],
+      { encoding: 'utf8' }
+    ).trim();
     return output.split('\n')[0] || null;
   } catch (_) {
     return null;
@@ -81,10 +86,11 @@ function main() {
     const pid = getRunningPID();
     if (pid) {
       try {
-        execFileSync('killall', ['Grasslook']);
+        execFileSync('osascript', ['-e', 'tell application id "com.grasslook.app" to quit']);
         console.log('🛑 Grasslook stopped successfully.');
       } catch (err) {
         console.error('Error stopping Grasslook:', err.message);
+        process.exit(1);
       }
     } else {
       console.log('⚪ Grasslook was not running.');
@@ -98,10 +104,10 @@ function main() {
     if (!appPath) {
       console.log('==> Grasslook app bundle not found. Running installer...');
       try {
-        require('../scripts/postinstall.js');
-        appPath = findAppPath();
+        appPath = installApp() || findAppPath();
       } catch (err) {
         console.error('Installation error:', err.message);
+        process.exit(1);
       }
     }
 
@@ -120,6 +126,7 @@ function main() {
         console.log('✨ Grasslook started in your menu bar!');
       } catch (err) {
         console.error('Failed to launch Grasslook:', err.message);
+        process.exit(1);
       }
     }
     return;

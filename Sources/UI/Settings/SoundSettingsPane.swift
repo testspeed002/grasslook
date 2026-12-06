@@ -50,7 +50,7 @@ struct SoundSettingsPane: View {
                             .disabled(!coordinator.config.isSoundEnabled)
                         }
 
-                        Text("Plays Glass when a break starts, Hero when it ends, and Breeze for breathing cues.")
+                        Text("Plays Glass when a break starts, Hero when it ends, and Blow for breathing cues.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }

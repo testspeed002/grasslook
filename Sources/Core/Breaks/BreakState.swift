@@ -1,7 +1,7 @@
 import Foundation
 
 /// Reason why break countdowns or active breaks are paused.
-public enum PauseReason: Equatable, Codable, Sendable {
+public enum PauseReason: Equatable, Sendable {
     case userManuallyPaused(until: Date?)
     case idleAwayFromKeyboard
     case presentationOrVideoCall

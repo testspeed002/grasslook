@@ -9,7 +9,6 @@ public final class MockBrowserMonitor: BrowserMonitorProtocol, @unchecked Sendab
     private let lock = NSLock()
     private var _mockURL: URL?
     private var _supportedBundleIds: Set<String>
-    private var _mockProfiles: [String: BrowserProfile] = [:]
     private var _mockResult: BrowserEnforcementResult
     private var _enforcedCalls: [(bundleIdentifier: String, options: BrowserEnforcementOptions)] = []
 
@@ -23,12 +22,6 @@ public final class MockBrowserMonitor: BrowserMonitorProtocol, @unchecked Sendab
     public var supportedBundleIds: Set<String> {
         get { lock.withLock { _supportedBundleIds } }
         set { lock.withLock { _supportedBundleIds = newValue } }
-    }
-
-    /// Optional custom browser profiles keyed by bundle identifier.
-    public var mockProfiles: [String: BrowserProfile] {
-        get { lock.withLock { _mockProfiles } }
-        set { lock.withLock { _mockProfiles = newValue } }
     }
 
     /// Result returned by `enforceBlock(on:options:)`.
@@ -67,27 +60,6 @@ public final class MockBrowserMonitor: BrowserMonitorProtocol, @unchecked Sendab
         let lower = bundleIdentifier.lowercased()
         return lock.withLock {
             _supportedBundleIds.contains { $0.lowercased() == lower }
-        }
-    }
-
-    public func browserProfile(for bundleIdentifier: String) async -> BrowserProfile? {
-        let lower = bundleIdentifier.lowercased()
-        return lock.withLock {
-            if let exact = _mockProfiles[bundleIdentifier] {
-                return exact
-            }
-            if let matched = _mockProfiles.first(where: { $0.key.lowercased() == lower })?.value {
-                return matched
-            }
-            guard _supportedBundleIds.contains(where: { $0.lowercased() == lower }) else {
-                return nil
-            }
-            return BrowserProfile(
-                bundleIdentifier: bundleIdentifier,
-                displayName: bundleIdentifier,
-                engine: .chromium,
-                scriptingDialect: .chromiumActiveTab
-            )
         }
     }
 

@@ -211,12 +211,15 @@ final class InterceptionTests: XCTestCase {
     }
 
     func testDesktopAppRuleStillTriggersOverlayIntervention() async {
-        let app = NSRunningApplication.current
-        let bundleId = app.bundleIdentifier ?? "com.apple.dt.xctest"
+        let app = StubRunningApplication(
+            bundleIdentifier: "com.example.testapp",
+            localizedName: "TestApp",
+            processIdentifier: 41_999
+        )
         var triggeredOverlay = false
 
         let engine = AppInterceptionEngine(
-            rules: [TargetRule(name: "TestApp", kind: .application(bundleIdentifier: bundleId))],
+            rules: [TargetRule(name: "TestApp", kind: .application(bundleIdentifier: "com.example.testapp"))],
             frontmostPIDProvider: { app.processIdentifier }
         )
         engine.onInterventionTriggered = { _ in triggeredOverlay = true }
@@ -228,6 +231,59 @@ final class InterceptionTests: XCTestCase {
         XCTAssertTrue(triggeredOverlay)
         XCTAssertEqual(engine.activeIntervention?.rule.name, "TestApp")
         XCTAssertNil(engine.activeIntervention?.targetURL)
+    }
+
+    func testBlockRulesExemptGrasslookAndSystemPreferences() async {
+        let grasslookApp = StubRunningApplication(
+            bundleIdentifier: "com.grasslook.app",
+            localizedName: "Grasslook",
+            processIdentifier: 41_997
+        )
+        let systemPrefsApp = StubRunningApplication(
+            bundleIdentifier: "com.apple.systempreferences",
+            localizedName: "System Settings",
+            processIdentifier: 41_998
+        )
+        let blockRules = [
+            TargetRule(name: "Grasslook", kind: .application(bundleIdentifier: "com.grasslook.app")),
+            TargetRule(name: "System Settings", kind: .application(bundleIdentifier: "com.apple.systempreferences"))
+        ]
+
+        XCTAssertNil(
+            RuleMatcher.matchingApplicationRule(
+                bundleId: "com.grasslook.app",
+                localizedName: "Grasslook",
+                mode: .blocklist,
+                blockRules: blockRules,
+                allowedRules: [],
+                isFocusActive: false
+            )
+        )
+        XCTAssertNil(
+            RuleMatcher.matchingApplicationRule(
+                bundleId: "com.apple.systempreferences",
+                localizedName: "System Settings",
+                mode: .blocklist,
+                blockRules: blockRules,
+                allowedRules: [],
+                isFocusActive: false
+            )
+        )
+
+        let frontmostPID = MainActorBox<pid_t>(grasslookApp.processIdentifier)
+        let engine = AppInterceptionEngine(
+            rules: blockRules,
+            frontmostPIDProvider: { frontmostPID.value }
+        )
+        engine.startMonitoring()
+        defer { engine.stopMonitoring() }
+
+        await engine.evaluateApplication(grasslookApp)
+        XCTAssertNil(engine.activeIntervention)
+
+        frontmostPID.value = systemPrefsApp.processIdentifier
+        await engine.evaluateApplication(systemPrefsApp)
+        XCTAssertNil(engine.activeIntervention)
     }
 
     func testPollActiveBrowserOnceAbortsWhenFrontmostPIDMismatches() async {
@@ -263,9 +319,10 @@ final class InterceptionTests: XCTestCase {
             mockResult: .redirectedToShield(shieldURL)
         )
 
+        let xRule = TargetRule(name: "X", kind: .website(domainPattern: "x.com"))
         let engine = AppInterceptionEngine(
             rules: [
-                TargetRule(name: "X", kind: .website(domainPattern: "x.com")),
+                xRule,
                 TargetRule(name: "Reddit", kind: .website(domainPattern: "reddit.com"))
             ],
             browserMonitor: mockBrowser,
@@ -278,10 +335,11 @@ final class InterceptionTests: XCTestCase {
         await engine.pollActiveBrowserOnce(for: app)
         XCTAssertEqual(mockBrowser.enforcedCalls.count, 1)
 
-        // Within 2.5s suppression window on same (pid, host) -> suppressed
+        // Within 2.5s suppression window on same (pid, host) -> suppressed without granting cooldown
         timeProvider.advance(by: 1.0)
         await engine.pollActiveBrowserOnce(for: app)
         XCTAssertEqual(mockBrowser.enforcedCalls.count, 1)
+        XCTAssertFalse(engine.cooldownManager.isUnderCooldown(for: xRule))
 
         // Host changes -> suppression cleared and new host enforces immediately
         mockBrowser.mockURL = URL(string: "https://reddit.com/r/swift")
@@ -295,11 +353,12 @@ final class InterceptionTests: XCTestCase {
         let bundleId = app.bundleIdentifier ?? "com.apple.dt.xctest"
         let timeProvider = MockTimeProvider()
         let blockedURL = try XCTUnwrap(URL(string: "https://x.com/home"))
-        let shieldFile = URL(fileURLWithPath: "/tmp/Resources/shield.html")
+        let shieldFile = Bundle.main.url(forResource: "shield", withExtension: "html")
+            ?? URL(fileURLWithPath: "/tmp/Resources/shield.html")
         let unlockedShield = try XCTUnwrap(
             BrowserMonitor.buildShieldURL(blockedURL: blockedURL, ruleName: "X", shieldFileURL: shieldFile)
         )
-        let rule = TargetRule(name: "X", kind: .website(domainPattern: "x.com"), cooldownDuration: 300)
+        let rule = TargetRule(name: "X", kind: .website(domainPattern: "x.com"), delayDuration: 5.0, cooldownDuration: 300)
 
         let mockBrowser = MockBrowserMonitor(
             mockURL: blockedURL,
@@ -323,15 +382,30 @@ final class InterceptionTests: XCTestCase {
         XCTAssertEqual(mockBrowser.enforcedCalls.count, 1)
         XCTAssertFalse(engine.cooldownManager.isUnderCooldown(for: rule))
 
-        // Browser renders shield.html -> user waits 1s -> clicks Continue -> returns to x.com
+        // Browser renders shield.html -> user returns early at 1.0s (< 5.0s required delay) -> re-blocks, no cooldown, no avoided event
         mockBrowser.mockURL = unlockedShield
         await engine.pollActiveBrowserOnce(for: app)
         timeProvider.advance(by: 1.0)
         mockBrowser.mockURL = blockedURL
         await engine.pollActiveBrowserOnce(for: app)
 
+        XCTAssertFalse(engine.cooldownManager.isUnderCooldown(for: rule))
+        XCTAssertEqual(mockBrowser.enforcedCalls.count, 2)
+        guard case .redirected = events.last else {
+            return XCTFail("Expected .redirected event when returning before required delay")
+        }
+
+        // Browser renders shield.html again -> user waits >= 5.0s -> clicks Continue -> returns to x.com
+        mockBrowser.mockURL = unlockedShield
+        await engine.pollActiveBrowserOnce(for: app)
+        timeProvider.advance(by: 2.5)
+        await engine.pollActiveBrowserOnce(for: app)
+        timeProvider.advance(by: 2.5)
+        mockBrowser.mockURL = blockedURL
+        await engine.pollActiveBrowserOnce(for: app)
+
         XCTAssertTrue(engine.cooldownManager.isUnderCooldown(for: rule))
-        XCTAssertEqual(mockBrowser.enforcedCalls.count, 1)
+        XCTAssertEqual(mockBrowser.enforcedCalls.count, 2)
         guard case .continuedFromShield = events.last else {
             return XCTFail("Expected .continuedFromShield event")
         }
@@ -340,7 +414,7 @@ final class InterceptionTests: XCTestCase {
         timeProvider.advance(by: 301)
         mockBrowser.mockURL = blockedURL
         await engine.pollActiveBrowserOnce(for: app)
-        XCTAssertEqual(mockBrowser.enforcedCalls.count, 2)
+        XCTAssertEqual(mockBrowser.enforcedCalls.count, 3)
 
         mockBrowser.mockURL = unlockedShield
         await engine.pollActiveBrowserOnce(for: app)
@@ -355,7 +429,7 @@ final class InterceptionTests: XCTestCase {
 
         mockBrowser.mockURL = blockedURL
         await engine.pollActiveBrowserOnce(for: app)
-        XCTAssertEqual(mockBrowser.enforcedCalls.count, 3)
+        XCTAssertEqual(mockBrowser.enforcedCalls.count, 4)
     }
 
     func testLockedPoliciesBypassCooldownAndPreventContinuing() async throws {
@@ -363,7 +437,8 @@ final class InterceptionTests: XCTestCase {
         let bundleId = app.bundleIdentifier ?? "com.apple.dt.xctest"
         let timeProvider = MockTimeProvider()
         let blockedURL = try XCTUnwrap(URL(string: "https://x.com/home"))
-        let shieldFile = URL(fileURLWithPath: "/tmp/Resources/shield.html")
+        let shieldFile = Bundle.main.url(forResource: "shield", withExtension: "html")
+            ?? URL(fileURLWithPath: "/tmp/Resources/shield.html")
         let unlockedShield = try XCTUnwrap(
             BrowserMonitor.buildShieldURL(blockedURL: blockedURL, ruleName: "X", shieldFileURL: shieldFile)
         )
@@ -375,7 +450,7 @@ final class InterceptionTests: XCTestCase {
             mockResult: .redirectedToShield(unlockedShield)
         )
 
-        var activePolicy: WebsiteShieldAccessPolicy = .lockedByFocus
+        let activePolicy = MainActorBox<WebsiteShieldAccessPolicy>(.lockedByFocus)
         let engine = AppInterceptionEngine(
             rules: [rule],
             browserMonitor: mockBrowser,
@@ -383,7 +458,7 @@ final class InterceptionTests: XCTestCase {
             dateProvider: { timeProvider.currentDate() }
         )
         engine.policyProvider = {
-            InterceptionPolicySnapshot(shieldPolicy: activePolicy)
+            InterceptionPolicySnapshot(shieldPolicy: activePolicy.value)
         }
         engine.cooldownManager.recordMindfulPass(for: rule)
         engine.startMonitoring()
@@ -399,7 +474,7 @@ final class InterceptionTests: XCTestCase {
         mockBrowser.mockURL = unlockedShield
         await engine.pollActiveBrowserOnce(for: app)
 
-        activePolicy = .lockedByCurfew
+        activePolicy.value = .lockedByCurfew
         mockBrowser.mockURL = blockedURL
         await engine.pollActiveBrowserOnce(for: app)
         XCTAssertEqual(mockBrowser.enforcedCalls.count, 2)
@@ -430,11 +505,11 @@ final class InterceptionTests: XCTestCase {
             processIdentifier: 42_004
         )
 
-        var frontmostPID: pid_t = disallowedApp.processIdentifier
+        let frontmostPID = MainActorBox<pid_t>(disallowedApp.processIdentifier)
         var triggeredRules: [TargetRule] = []
         let engine = AppInterceptionEngine(
             rules: [],
-            frontmostPIDProvider: { frontmostPID }
+            frontmostPIDProvider: { frontmostPID.value }
         )
         engine.blockingMode = .allowlistDuringFocus
         engine.policyProvider = {
@@ -459,22 +534,22 @@ final class InterceptionTests: XCTestCase {
         XCTAssertTrue(AppInterceptionEngine.isSystemExempt(bundleIdentifier: "com.apple.systempreferences"))
         XCTAssertFalse(AppInterceptionEngine.isSystemExempt(bundleIdentifier: "com.example.distraction"))
 
-        frontmostPID = finderApp.processIdentifier
+        frontmostPID.value = finderApp.processIdentifier
         await engine.evaluateApplication(finderApp)
         XCTAssertNil(engine.activeIntervention)
 
-        frontmostPID = systemSettingsApp.processIdentifier
+        frontmostPID.value = systemSettingsApp.processIdentifier
         await engine.evaluateApplication(systemSettingsApp)
         XCTAssertNil(engine.activeIntervention)
 
         // 2. Listed .application rule is allowed
-        frontmostPID = allowedApp.processIdentifier
+        frontmostPID.value = allowedApp.processIdentifier
         await engine.evaluateApplication(allowedApp)
         XCTAssertNil(engine.activeIntervention)
         XCTAssertTrue(triggeredRules.isEmpty)
 
         // 3. Non-allowed .application rule is blocked with synthesized rule
-        frontmostPID = disallowedApp.processIdentifier
+        frontmostPID.value = disallowedApp.processIdentifier
         await engine.evaluateApplication(disallowedApp)
         XCTAssertEqual(triggeredRules.count, 1)
         XCTAssertEqual(engine.activeIntervention?.rule.name, "Distraction")
@@ -686,12 +761,189 @@ final class InterceptionTests: XCTestCase {
         XCTAssertEqual(unlistedAppRule?.name, "ChatApp")
         XCTAssertEqual(unlistedAppRule?.kind, .application(bundleIdentifier: "com.example.chat"))
     }
+
+    func testDismissInterventionBrowserAsDesktopAppHidesWithoutCallingEnforceBlock() async {
+        let safariApp = StubRunningApplication(
+            bundleIdentifier: "com.apple.Safari",
+            localizedName: "Safari",
+            processIdentifier: 45_001
+        )
+        let mockBrowser = MockBrowserMonitor(
+            mockURL: URL(string: "https://example.com"),
+            supportedBundleIds: ["com.apple.Safari"],
+            mockResult: .redirectedToShield(URL(fileURLWithPath: "/tmp/shield.html"))
+        )
+        let engine = AppInterceptionEngine(
+            rules: [],
+            browserMonitor: mockBrowser,
+            frontmostPIDProvider: { safariApp.processIdentifier }
+        )
+
+        let intervention = AppInterceptionEngine.ActiveIntervention(
+            rule: TargetRule(name: "Safari", kind: .application(bundleIdentifier: "com.apple.Safari")),
+            application: safariApp,
+            targetURL: nil
+        )
+
+        let result = await engine.enforceDismissal(for: intervention)
+        XCTAssertEqual(result, .hidApplication)
+        XCTAssertTrue(safariApp.didHide)
+        XCTAssertFalse(mockBrowser.didCallEnforceBlock)
+    }
+
+    func testTrailingDotAndNormalizedWebsitePatternsBlockAndRejectBareTLDs() async throws {
+        let xRule = TargetRule(name: "X", kind: .website(domainPattern: "x.com"))
+        let trailingDotURL = try XCTUnwrap(URL(string: "https://x.com./home"))
+        XCTAssertTrue(xRule.matches(url: trailingDotURL))
+        XCTAssertTrue(xRule.matches(host: "sub.x.com."))
+
+        let pastedURLRule = TargetRule(name: "Docs", kind: .website(domainPattern: "  https://DOCS.GOOGLE.COM./document/d/123  "))
+        XCTAssertTrue(pastedURLRule.matches(url: try XCTUnwrap(URL(string: "https://docs.google.com/spreadsheets"))))
+
+        let bareTLDRule = TargetRule(name: "Bad", kind: .website(domainPattern: "com"))
+        XCTAssertFalse(bareTLDRule.matches(host: "google.com"))
+
+        let bareWildcardTLDRule = TargetRule(name: "BadWildcard", kind: .website(domainPattern: "*.com"))
+        XCTAssertFalse(bareWildcardTLDRule.matches(host: "google.com"))
+
+        let emptyRule = TargetRule(name: "Empty", kind: .website(domainPattern: "   "))
+        XCTAssertFalse(emptyRule.matches(host: "google.com"))
+
+        let localhostRule = TargetRule(name: "Local", kind: .website(domainPattern: "localhost"))
+        XCTAssertTrue(localhostRule.matches(url: try XCTUnwrap(URL(string: "http://localhost:3000/"))))
+
+        // End-to-end interception catches trailing-dot FQDN
+        let browserApp = StubRunningApplication(
+            bundleIdentifier: "com.apple.Safari",
+            localizedName: "Safari",
+            processIdentifier: 45_002
+        )
+        let mockBrowser = MockBrowserMonitor(
+            mockURL: trailingDotURL,
+            supportedBundleIds: ["com.apple.Safari"],
+            mockResult: .redirectedToShield(URL(fileURLWithPath: "/tmp/shield.html"))
+        )
+        let engine = AppInterceptionEngine(
+            rules: [xRule],
+            browserMonitor: mockBrowser,
+            frontmostPIDProvider: { browserApp.processIdentifier }
+        )
+        engine.startMonitoring()
+        defer { engine.stopMonitoring() }
+
+        await engine.pollActiveBrowserOnce(for: browserApp)
+        XCTAssertEqual(mockBrowser.enforcedCalls.count, 1)
+        XCTAssertEqual(mockBrowser.lastEnforcedOptions?.blockedURL, trailingDotURL)
+    }
+
+    func testPreexistingDesktopCooldownCannotBypassCurfewOrFocusAllowlistWhileBreakGlassWorks() async {
+        let discordApp = StubRunningApplication(
+            bundleIdentifier: "com.hnc.Discord",
+            localizedName: "Discord",
+            processIdentifier: 46_001
+        )
+        let slackApp = StubRunningApplication(
+            bundleIdentifier: "com.tinyspeck.slackmacgap",
+            localizedName: "Slack",
+            processIdentifier: 46_002
+        )
+        let authAgentApp = StubRunningApplication(
+            bundleIdentifier: "com.apple.LocalAuthentication.UIAgent",
+            localizedName: "LocalAuthentication",
+            processIdentifier: 46_003
+        )
+
+        let discordRule = TargetRule(
+            name: "Discord",
+            kind: .application(bundleIdentifier: "com.hnc.Discord"),
+            cooldownDuration: 600
+        )
+        let slackRule = TargetRule(
+            name: "Slack",
+            kind: .application(bundleIdentifier: "com.tinyspeck.slackmacgap"),
+            cooldownDuration: 600
+        )
+        let authAgentRule = TargetRule(
+            name: "AuthAgent",
+            kind: .application(bundleIdentifier: "com.apple.LocalAuthentication.UIAgent")
+        )
+
+        let frontmostPID = MainActorBox<pid_t>(discordApp.processIdentifier)
+        let policyBox = MainActorBox<InterceptionPolicySnapshot>(.daytimeDefault)
+        let engine = AppInterceptionEngine(
+            rules: [discordRule, slackRule, authAgentRule],
+            frontmostPIDProvider: { frontmostPID.value }
+        )
+        engine.policyProvider = { policyBox.value }
+        engine.startMonitoring()
+        defer { engine.stopMonitoring() }
+
+        // System auth agents are exempt even when present in blockRules
+        frontmostPID.value = authAgentApp.processIdentifier
+        await engine.evaluateApplication(authAgentApp)
+        XCTAssertNil(engine.activeIntervention)
+        XCTAssertTrue(AppInterceptionEngine.isSystemExempt(bundleIdentifier: "com.apple.LocalAuthentication.UIAgent"))
+        XCTAssertTrue(AppInterceptionEngine.isSystemExempt(bundleIdentifier: "com.apple.CoreServices.UIAgent"))
+        XCTAssertTrue(AppInterceptionEngine.isSystemExempt(bundleIdentifier: "com.apple.AuthKitUI"))
+
+        // Regular daytime cooldown is honored during daytime
+        engine.cooldownManager.recordMindfulPass(for: discordRule)
+        frontmostPID.value = discordApp.processIdentifier
+        await engine.evaluateApplication(discordApp)
+        XCTAssertNil(engine.activeIntervention)
+
+        // Under Strict Curfew, pre-existing regular cooldown MUST NOT bypass blocking
+        policyBox.value = InterceptionPolicySnapshot(shieldPolicy: .lockedByCurfew)
+        await engine.evaluateApplication(discordApp)
+        XCTAssertEqual(engine.activeIntervention?.rule.name, "Discord")
+
+        // Break-glass pass IS honored under Strict Curfew
+        if let intervention = engine.activeIntervention {
+            engine.proceedPastIntervention(for: intervention, isBreakGlass: true)
+        }
+        XCTAssertNil(engine.activeIntervention)
+        await engine.evaluateApplication(discordApp)
+        XCTAssertNil(engine.activeIntervention)
+
+        // Under Focus Allowlist, pre-existing regular cooldown MUST NOT bypass blocking
+        engine.cooldownManager.recordMindfulPass(for: slackRule)
+        engine.blockingMode = .allowlistDuringFocus
+        engine.allowedRules = [
+            TargetRule(name: "Xcode", kind: .application(bundleIdentifier: "com.apple.dt.Xcode"))
+        ]
+        policyBox.value = InterceptionPolicySnapshot(shieldPolicy: .allowContinue, isFocusSessionActive: true)
+        frontmostPID.value = slackApp.processIdentifier
+        await engine.evaluateApplication(slackApp)
+        XCTAssertEqual(engine.activeIntervention?.rule.name, "Slack")
+
+        // Break-glass pass IS honored under Focus Allowlist
+        if let intervention = engine.activeIntervention {
+            engine.proceedPastIntervention(for: intervention, isBreakGlass: true)
+        }
+        await engine.evaluateApplication(slackApp)
+        XCTAssertNil(engine.activeIntervention)
+    }
+}
+
+@MainActor
+private final class MainActorBox<Value> {
+    var value: Value
+
+    init(_ value: Value) {
+        self.value = value
+    }
 }
 
 private final class StubRunningApplication: NSRunningApplication, @unchecked Sendable {
     private let stubBundleIdentifier: String
     private let stubLocalizedName: String
     private let stubProcessIdentifier: pid_t
+    private let lock = NSLock()
+    private var _didHide = false
+
+    var didHide: Bool {
+        lock.withLock { _didHide }
+    }
 
     init(bundleIdentifier: String, localizedName: String, processIdentifier: pid_t) {
         self.stubBundleIdentifier = bundleIdentifier
@@ -703,4 +955,10 @@ private final class StubRunningApplication: NSRunningApplication, @unchecked Sen
     override var bundleIdentifier: String? { stubBundleIdentifier }
     override var localizedName: String? { stubLocalizedName }
     override var processIdentifier: pid_t { stubProcessIdentifier }
+
+    @discardableResult
+    override func hide() -> Bool {
+        lock.withLock { _didHide = true }
+        return true
+    }
 }

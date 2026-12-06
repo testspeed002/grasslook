@@ -16,10 +16,11 @@ public struct BreathingBubbleView: View {
     public let breakGlassWaitSeconds: TimeInterval
     public let breakGlassMinNoteLength: Int
     public let onProceed: () -> Void
-    public let onBreakGlass: ((String) -> Void)?
+    public let onBreakGlass: ((String) -> Bool)?
     public let onCloseApp: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @ScaledMetric(relativeTo: .largeTitle) private var breathIconSize: CGFloat = 32
     @State private var viewOpacity: Double = 0.0
     @State private var phase: BreathingPhase = .inhale
@@ -66,38 +67,31 @@ public struct BreathingBubbleView: View {
     }
 
     private var accentColor: Color {
-        usesDuskStyling ? Color(red: 0.68, green: 0.60, blue: 0.86) : ForestTheme.sage
+        usesDuskStyling ? ForestTheme.duskAccent : ForestTheme.sage
     }
 
     private var secondaryAccentColor: Color {
-        usesDuskStyling ? Color(red: 0.76, green: 0.70, blue: 0.90) : ForestTheme.leaf
+        usesDuskStyling ? ForestTheme.duskSecondaryAccent : ForestTheme.leaf
+    }
+
+    private var secondaryTextColor: Color {
+        usesDuskStyling ? ForestTheme.adaptiveDuskText : ForestTheme.adaptiveAccentText
+    }
+
+    private var continueButtonFill: Color {
+        usesDuskStyling ? ForestTheme.adaptiveDuskButtonFill : ForestTheme.adaptiveForestButtonFill
+    }
+
+    private var continueButtonText: Color {
+        usesDuskStyling ? ForestTheme.adaptiveDuskButtonText : ForestTheme.adaptiveForestButtonText
     }
 
     private var primaryActionGradient: LinearGradient {
-        if usesDuskStyling {
-            return LinearGradient(
-                colors: [Color(red: 0.25, green: 0.23, blue: 0.42), accentColor],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-        }
-        return ForestTheme.lushGradient
+        usesDuskStyling ? ForestTheme.duskActionGradient : ForestTheme.primaryActionGradient
     }
 
     private var bubbleFillGradient: RadialGradient {
-        if usesDuskStyling {
-            return RadialGradient(
-                colors: [
-                    accentColor.opacity(0.36),
-                    Color(red: 0.22, green: 0.20, blue: 0.38).opacity(0.22),
-                    Color.clear
-                ],
-                center: .center,
-                startRadius: 20,
-                endRadius: 130
-            )
-        }
-        return ForestTheme.atmosphericGradient
+        usesDuskStyling ? ForestTheme.duskAtmosphericGradient : ForestTheme.atmosphericGradient
     }
 
     private var targetDisplayTitle: String {
@@ -133,7 +127,7 @@ public struct BreathingBubbleView: View {
         breakGlassWaitSeconds: TimeInterval = 30.0,
         breakGlassMinNoteLength: Int = 4,
         onProceed: @escaping () -> Void,
-        onBreakGlass: ((String) -> Void)? = nil,
+        onBreakGlass: ((String) -> Bool)? = nil,
         onCloseApp: @escaping () -> Void
     ) {
         self.appName = appName
@@ -160,8 +154,8 @@ public struct BreathingBubbleView: View {
                 .ignoresSafeArea()
 
             if usesDuskStyling {
-                Color(red: 0.08, green: 0.07, blue: 0.16)
-                    .opacity(0.30)
+                ForestTheme.duskScrim
+                    .opacity(reduceTransparency ? 0.45 : 0.30)
                     .ignoresSafeArea()
             }
 
@@ -182,10 +176,10 @@ public struct BreathingBubbleView: View {
                                     .font(.caption.weight(.medium))
                             }
                         }
-                        .foregroundStyle(secondaryAccentColor.opacity(0.95))
+                        .foregroundStyle(secondaryTextColor)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 5)
-                        .background(accentColor.opacity(0.14))
+                        .background(ForestTheme.adaptiveDuskButtonFill)
                         .clipShape(Capsule())
                     }
                 }
@@ -202,7 +196,7 @@ public struct BreathingBubbleView: View {
                     }
                     Text("Take a breath before continuing.")
                         .font(.subheadline)
-                        .foregroundStyle(secondaryAccentColor.opacity(0.85))
+                        .foregroundStyle(secondaryTextColor)
                 }
 
                 ZStack {
@@ -222,7 +216,7 @@ public struct BreathingBubbleView: View {
                     VStack(spacing: 8) {
                         Image(systemName: isBreathingComplete ? "checkmark.circle.fill" : phase.sfSymbol)
                             .font(.system(size: breathIconSize))
-                            .foregroundStyle(isBreathingComplete ? accentColor : (phase == .hold ? secondaryAccentColor : .primary))
+                            .foregroundStyle(isBreathingComplete ? accentColor : (phase == .hold ? secondaryTextColor : .primary))
                             .accessibilityHidden(true)
 
                         Text(isBreathingComplete ? "Ready" : phase.text)
@@ -232,7 +226,7 @@ public struct BreathingBubbleView: View {
                         if !isBreathingComplete {
                             Text("\(Int(ceil(timeRemaining)))s")
                                 .font(.caption.monospacedDigit())
-                                .foregroundStyle(secondaryAccentColor)
+                                .foregroundStyle(secondaryTextColor)
                         }
                     }
                 }
@@ -263,6 +257,7 @@ public struct BreathingBubbleView: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(domainName != nil ? "Close tab" : "Close application")
+                    .accessibilityInputLabels([closeActionLabel, domainName != nil ? "Close tab" : "Close application"])
 
                     if isStrictCurfew {
                         curfewControls
@@ -282,29 +277,36 @@ public struct BreathingBubbleView: View {
                             }
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 10)
-                            .background(isBreathingComplete ? (usesDuskStyling ? accentColor : ForestTheme.forest).opacity(0.25) : Color.primary.opacity(0.04))
-                            .foregroundStyle(isBreathingComplete ? ForestTheme.mist : .secondary.opacity(0.5))
+                            .background(isBreathingComplete ? continueButtonFill : Color.primary.opacity(0.06))
+                            .foregroundStyle(isBreathingComplete ? continueButtonText : .secondary)
                             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                         }
                         .buttonStyle(.plain)
                         .disabled(!isBreathingComplete)
-                        .opacity(isBreathingComplete ? 1.0 : 0.5)
+                        .opacity(isBreathingComplete ? 1.0 : 0.65)
                         .animation(reduceMotion ? nil : .easeInOut(duration: 0.3), value: isBreathingComplete)
                         .accessibilityLabel(
                             isBreathingComplete
                                 ? "Continue for \(formattedCooldown(cooldownDuration))"
                                 : "Locked until breathing exercise finishes"
                         )
+                        .accessibilityInputLabels(["Continue", "Continue for \(formattedCooldown(cooldownDuration))"])
                     }
                 }
                 .frame(maxWidth: 360)
             }
             .padding(36)
-            .background(
-                RoundedRectangle(cornerRadius: 24, style: .continuous)
-                    .fill(.regularMaterial)
-                    .shadow(color: .black.opacity(0.2), radius: 30, y: 15)
-            )
+            .background {
+                if reduceTransparency {
+                    RoundedRectangle(cornerRadius: 24, style: .continuous)
+                        .fill(Color(nsColor: .windowBackgroundColor))
+                        .shadow(color: .black.opacity(0.2), radius: 30, y: 15)
+                } else {
+                    RoundedRectangle(cornerRadius: 24, style: .continuous)
+                        .fill(.regularMaterial)
+                        .shadow(color: .black.opacity(0.2), radius: 30, y: 15)
+                }
+            }
             .frame(maxWidth: 480)
         }
         .opacity(viewOpacity)
@@ -325,7 +327,7 @@ public struct BreathingBubbleView: View {
                     if breakGlassSecondsRemaining > 0 {
                         Text("Break-glass available in \(Int(ceil(breakGlassSecondsRemaining)))s")
                             .font(.caption.monospacedDigit())
-                            .foregroundStyle(secondaryAccentColor)
+                            .foregroundStyle(secondaryTextColor)
                     } else {
                         Text("Write a short intention note to unlock one pass:")
                             .font(.caption)
@@ -341,7 +343,7 @@ public struct BreathingBubbleView: View {
                             .foregroundStyle(.secondary)
                         Spacer()
                         Button("Use Break-Glass Pass") {
-                            onBreakGlass?(trimmedBreakGlassNote)
+                            _ = onBreakGlass?(trimmedBreakGlassNote)
                         }
                         .buttonStyle(.borderedProminent)
                         .controlSize(.small)
@@ -357,13 +359,14 @@ public struct BreathingBubbleView: View {
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "key.fill")
+                            .accessibilityHidden(true)
                         Text("Emergency Break-Glass")
                             .font(.subheadline)
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 10)
-                    .background(Color.primary.opacity(0.06))
-                    .foregroundStyle(.secondary)
+                    .background(Color.primary.opacity(0.08))
+                    .foregroundStyle(.primary)
                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
                 .buttonStyle(.plain)
