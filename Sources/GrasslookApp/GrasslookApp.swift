@@ -21,8 +21,8 @@ public final class GrasslookAppDelegate: NSObject, NSApplicationDelegate {
         signInTask = Task { @MainActor [weak self] in
             _ = await Publik.ensureSignedIn(PublikGateWindowController.shared)
             guard !Task.isCancelled else { return }
-            PublikGateWindowController.shared.dismiss()
             PublikLaunchState.shared.isSignedIn = true
+            PublikGateWindowController.shared.dismiss()
             self?.startGrasslookAfterSignIn()
         }
     }
@@ -38,7 +38,7 @@ public final class GrasslookAppDelegate: NSObject, NSApplicationDelegate {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor [weak self] in
+            MainActor.assumeIsolated {
                 self?.isSystemPoweringOff = true
             }
         }
@@ -61,6 +61,20 @@ public final class GrasslookAppDelegate: NSObject, NSApplicationDelegate {
     public func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if isSystemPoweringOff || !PublikLaunchState.shared.isSignedIn {
             return .terminateNow
+        }
+        if let quitReason = NSAppleEventManager.shared().currentAppleEvent?
+            .attributeDescriptor(forKeyword: AEKeyword(kAEQuitReason))?.enumCodeValue {
+            let systemQuitReasons: Set<OSType> = [
+                OSType(kAELogOut),
+                OSType(kAEReallyLogOut),
+                OSType(kAEShowRestartDialog),
+                OSType(kAEShowShutdownDialog),
+                OSType(kAERestart),
+                OSType(kAEShutDown)
+            ]
+            if systemQuitReasons.contains(quitReason) {
+                return .terminateNow
+            }
         }
         if GrasslookCoordinator.shared.isStrictCurfewActive {
             logger.info("Blocked manual quit while Strict Curfew is active.")
@@ -147,10 +161,22 @@ struct GrasslookApp: App {
 
 struct GrasslookMenuContent: View {
     @ObservedObject var coordinator: GrasslookCoordinator
+    @ObservedObject var scheduler: BreakScheduler
     @ObservedObject private var launchState = PublikLaunchState.shared
+    private let isSignedInOverride: Bool?
+
+    init(coordinator: GrasslookCoordinator, isSignedInOverride: Bool? = nil) {
+        self.coordinator = coordinator
+        self.scheduler = coordinator.scheduler
+        self.isSignedInOverride = isSignedInOverride
+    }
+
+    private var isSignedIn: Bool {
+        isSignedInOverride ?? launchState.isSignedIn
+    }
 
     var body: some View {
-        if !launchState.isSignedIn {
+        if !isSignedIn {
             lockedMenuContent
         } else {
             activeMenuContent
@@ -163,6 +189,7 @@ struct GrasslookMenuContent: View {
                 Image(systemName: "leaf.fill")
                     .font(.title3)
                     .foregroundStyle(ForestTheme.sage)
+                    .accessibilityHidden(true)
                 Text("Grasslook")
                     .font(.headline.weight(.semibold))
                 Spacer()
@@ -180,13 +207,14 @@ struct GrasslookMenuContent: View {
                 HStack(spacing: 8) {
                     Image(systemName: "person.crop.circle.badge.checkmark")
                         .frame(width: 18, alignment: .center)
+                        .accessibilityHidden(true)
                     Text("Show Sign-In Window")
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.vertical, 6)
                 .padding(.horizontal, 10)
-                .background(ForestTheme.forest.opacity(0.25))
-                .foregroundStyle(ForestTheme.mist)
+                .background(ForestTheme.adaptiveForestButtonFill)
+                .foregroundStyle(ForestTheme.adaptiveForestButtonText)
                 .clipShape(RoundedRectangle(cornerRadius: 6))
             }
             .buttonStyle(.plain)
@@ -216,6 +244,7 @@ struct GrasslookMenuContent: View {
                 Image(systemName: "leaf.fill")
                     .font(.title3)
                     .foregroundStyle(ForestTheme.sage)
+                    .accessibilityHidden(true)
                 Text("Grasslook")
                     .font(.headline.weight(.semibold))
                 Spacer()
@@ -230,24 +259,26 @@ struct GrasslookMenuContent: View {
                     Image(systemName: "eye.fill")
                         .foregroundStyle(ForestTheme.sage)
                         .frame(width: 18, alignment: .center)
+                        .accessibilityHidden(true)
                     Text("Next Micro-Break:")
                         .font(.subheadline)
                     Spacer()
-                    Text(formattedMinutes(coordinator.scheduler.secondsUntilNextMicro))
+                    Text(formattedMinutes(scheduler.secondsUntilNextMicro))
                         .font(.subheadline.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(ForestTheme.leaf)
+                        .foregroundStyle(ForestTheme.adaptiveAccentText)
                 }
 
                 HStack(spacing: 8) {
                     Image(systemName: "figure.walk")
                         .foregroundStyle(ForestTheme.foliage)
                         .frame(width: 18, alignment: .center)
+                        .accessibilityHidden(true)
                     Text("Next Long Break:")
                         .font(.subheadline)
                     Spacer()
-                    Text(formattedMinutes(coordinator.scheduler.secondsUntilNextLong))
+                    Text(formattedMinutes(scheduler.secondsUntilNextLong))
                         .font(.subheadline.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(ForestTheme.leaf)
+                        .foregroundStyle(ForestTheme.adaptiveAccentText)
                 }
             }
 
@@ -261,55 +292,59 @@ struct GrasslookMenuContent: View {
             // Quick Actions
             VStack(spacing: 8) {
                 Button {
-                    coordinator.scheduler.triggerBreakNow(type: .micro)
+                    scheduler.triggerBreakNow(type: .micro)
                 } label: {
                     HStack(spacing: 8) {
                         Image(systemName: "play.fill")
                             .frame(width: 18, alignment: .center)
-                        Text("Take Micro-Break Now (\(formattedBreakDuration(coordinator.scheduler.microDuration)))")
+                            .accessibilityHidden(true)
+                        Text("Take Micro-Break Now (\(formattedBreakDuration(scheduler.microDuration)))")
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.vertical, 6)
                     .padding(.horizontal, 10)
-                    .background(ForestTheme.forest.opacity(0.25))
-                    .foregroundStyle(ForestTheme.mist)
+                    .background(ForestTheme.adaptiveForestButtonFill)
+                    .foregroundStyle(ForestTheme.adaptiveForestButtonText)
                     .clipShape(RoundedRectangle(cornerRadius: 6))
                 }
                 .buttonStyle(.plain)
 
                 Button {
-                    coordinator.scheduler.triggerBreakNow(type: .long)
+                    scheduler.triggerBreakNow(type: .long)
                 } label: {
                     HStack(spacing: 8) {
                         Image(systemName: "figure.walk")
                             .frame(width: 18, alignment: .center)
-                        Text("Take Long Break Now (\(formattedBreakDuration(coordinator.scheduler.longDuration)))")
+                            .accessibilityHidden(true)
+                        Text("Take Long Break Now (\(formattedBreakDuration(scheduler.longDuration)))")
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.vertical, 6)
                     .padding(.horizontal, 10)
-                    .background(ForestTheme.lush.opacity(0.25))
-                    .foregroundStyle(ForestTheme.mist)
+                    .background(ForestTheme.adaptiveLushButtonFill)
+                    .foregroundStyle(ForestTheme.adaptiveForestButtonText)
                     .clipShape(RoundedRectangle(cornerRadius: 6))
                 }
                 .buttonStyle(.plain)
 
                 Button {
-                    if coordinator.scheduler.state.isPaused {
-                        coordinator.scheduler.resume()
+                    if scheduler.state.isPaused {
+                        scheduler.resume()
                     } else {
-                        coordinator.scheduler.pause(for: 3600.0)
+                        scheduler.pause(for: 3600.0)
                     }
                 } label: {
                     HStack(spacing: 8) {
-                        Image(systemName: coordinator.scheduler.state.isPaused ? "play.circle.fill" : "pause.circle.fill")
+                        Image(systemName: scheduler.state.isPaused ? "play.circle.fill" : "pause.circle.fill")
                             .frame(width: 18, alignment: .center)
-                        Text(coordinator.scheduler.state.isPaused ? "Resume Breaks" : "Pause Breaks (1 Hour)")
+                            .accessibilityHidden(true)
+                        Text(scheduler.state.isPaused ? "Resume Breaks" : "Pause Breaks (1 Hour)")
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.vertical, 6)
                     .padding(.horizontal, 10)
                     .background(Color.primary.opacity(0.06))
+                    .foregroundStyle(.primary)
                     .clipShape(RoundedRectangle(cornerRadius: 6))
                 }
                 .buttonStyle(.plain)
@@ -324,6 +359,7 @@ struct GrasslookMenuContent: View {
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "gearshape.fill")
+                            .accessibilityHidden(true)
                         Text("Settings...")
                     }
                 }
@@ -409,8 +445,8 @@ struct GrasslookMenuContent: View {
                 .font(.subheadline.weight(.medium).monospacedDigit())
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 6)
-                .background(ForestTheme.forest.opacity(0.25))
-                .foregroundStyle(ForestTheme.mist)
+                .background(ForestTheme.adaptiveForestButtonFill)
+                .foregroundStyle(ForestTheme.adaptiveForestButtonText)
                 .clipShape(RoundedRectangle(cornerRadius: 6))
         }
         .buttonStyle(.plain)
@@ -419,12 +455,12 @@ struct GrasslookMenuContent: View {
     }
 
     private var statusBadge: some View {
-        Text(coordinator.scheduler.state.isPaused ? "Paused" : "Active")
+        Text(scheduler.state.isPaused ? "Paused" : "Active")
             .font(.caption2.weight(.medium))
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
-            .background(coordinator.scheduler.state.isPaused ? Color.yellow.opacity(0.2) : Color.green.opacity(0.2))
-            .foregroundStyle(coordinator.scheduler.state.isPaused ? Color.orange : Color.green)
+            .background(scheduler.state.isPaused ? ForestTheme.adaptivePausedBadgeFill : ForestTheme.adaptiveForestButtonFill)
+            .foregroundStyle(scheduler.state.isPaused ? ForestTheme.adaptivePausedBadgeText : ForestTheme.adaptiveAccentText)
             .clipShape(Capsule())
     }
 

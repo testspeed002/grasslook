@@ -40,6 +40,7 @@ public final class BreakScheduler: ObservableObject {
     public var onBreakSkipped: ((BreakType) -> Void)?
     public var onPreBreakWarning: ((BreakType, TimeInterval) -> Void)?
     public var onBreakPostponed: ((BreakType) -> Void)?
+    public var onBreakInterrupted: (() -> Void)?
 
     /// Creates a break scheduler with configurable intervals, sensors, and time provider.
     public init(
@@ -65,7 +66,7 @@ public final class BreakScheduler: ObservableObject {
 
         self.secondsUntilNextMicro = microInterval
         self.secondsUntilNextLong = longInterval
-        self.state = .countingDown(secondsRemaining: microInterval, nextType: .micro)
+        transitionToCountdown()
 
         registerSleepWakeObservers()
     }
@@ -85,6 +86,9 @@ public final class BreakScheduler: ObservableObject {
 
     /// Starts the 1-second break countdown ticker.
     public func start() {
+        if state == .idle {
+            transitionToCountdown()
+        }
         tickerTask?.cancel()
         tickerTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
@@ -103,7 +107,34 @@ public final class BreakScheduler: ObservableObject {
     public func stop() {
         tickerTask?.cancel()
         tickerTask = nil
+        let wasInBreak = state.isActiveBreak
+        if wasInBreak {
+            currentBreakSecondsRemaining = 0
+        }
         state = .idle
+        if wasInBreak {
+            onBreakInterrupted?()
+        }
+    }
+
+    /// Updates break intervals and durations, clamping active countdowns to the new intervals.
+    public func updateIntervals(
+        microInterval: TimeInterval,
+        microDuration: TimeInterval,
+        longInterval: TimeInterval,
+        longDuration: TimeInterval
+    ) {
+        self.microInterval = microInterval
+        self.microDuration = microDuration
+        self.longInterval = longInterval
+        self.longDuration = longDuration
+
+        secondsUntilNextMicro = min(secondsUntilNextMicro, microInterval)
+        secondsUntilNextLong = min(secondsUntilNextLong, longInterval)
+
+        if case .countingDown = state {
+            transitionToCountdown()
+        }
     }
 
     /// Advance time by a deterministic delta (used by both the real timer and unit tests).
@@ -118,17 +149,24 @@ public final class BreakScheduler: ObservableObject {
             }
         }
 
-        // 2. Check smart pause sensors (if in counting down mode and smart pause is enabled)
+        // 2. Check smart pause sensors (only while counting down or paused by a sensor)
         if smartPauseEnabled {
-            let idleSecs = idleSensor.secondsSinceLastActivity()
-            if idleSecs >= idleThreshold {
-                state = .paused(reason: .idleAwayFromKeyboard)
-                return
-            }
+            switch state {
+            case .countingDown,
+                 .paused(reason: .idleAwayFromKeyboard),
+                 .paused(reason: .presentationOrVideoCall):
+                let idleSecs = idleSensor.secondsSinceLastActivity()
+                if idleSecs >= idleThreshold {
+                    state = .paused(reason: .idleAwayFromKeyboard)
+                    return
+                }
 
-            if presentationSensor.isPresentationOrMeetingActive() {
-                state = .paused(reason: .presentationOrVideoCall)
-                return
+                if presentationSensor.isPresentationOrMeetingActive() {
+                    state = .paused(reason: .presentationOrVideoCall)
+                    return
+                }
+            default:
+                break
             }
         }
 
@@ -137,10 +175,11 @@ public final class BreakScheduler: ObservableObject {
         case .idle:
             break
 
-        case .paused:
-            let nextType: BreakType = (secondsUntilNextLong <= secondsUntilNextMicro) ? .long : .micro
-            let nextSeconds = (nextType == .long) ? secondsUntilNextLong : secondsUntilNextMicro
-            state = .countingDown(secondsRemaining: nextSeconds, nextType: nextType)
+        case .paused(let reason):
+            if case .userManuallyPaused(let until) = reason, until == nil {
+                return
+            }
+            transitionToCountdown()
 
         case .inBreak(let type, let remaining):
             let updated = remaining - delta
@@ -165,16 +204,14 @@ public final class BreakScheduler: ObservableObject {
                 state = .breakDue(type: .micro)
                 startBreak(type: .micro)
             } else {
-                let nextType: BreakType = (secondsUntilNextLong < secondsUntilNextMicro) ? .long : .micro
-                let nextRemaining = (nextType == .long) ? secondsUntilNextLong : secondsUntilNextMicro
-                state = .countingDown(secondsRemaining: nextRemaining, nextType: nextType)
+                let next = transitionToCountdown()
 
                 if preBreakWarningEnabled,
                    !hasFiredPreBreakWarning,
                    preBreakWarningLeadSeconds > 0,
-                   nextRemaining <= preBreakWarningLeadSeconds {
+                   next.remaining <= preBreakWarningLeadSeconds {
                     hasFiredPreBreakWarning = true
-                    onPreBreakWarning?(nextType, nextRemaining)
+                    onPreBreakWarning?(next.type, next.remaining)
                 }
             }
         }
@@ -194,15 +231,17 @@ public final class BreakScheduler: ObservableObject {
 
         let sleepDuration = max(0, dateProvider().timeIntervalSince(sleepStart))
         if sleepDuration >= longDuration {
+            let wasInBreak = state.isActiveBreak
             secondsUntilNextMicro = microInterval
             secondsUntilNextLong = longInterval
             currentBreakSecondsRemaining = 0
             hasFiredPreBreakWarning = false
 
             if state != .idle && !state.isPaused {
-                let nextType: BreakType = (secondsUntilNextLong < secondsUntilNextMicro) ? .long : .micro
-                let nextRemaining = (nextType == .long) ? secondsUntilNextLong : secondsUntilNextMicro
-                state = .countingDown(secondsRemaining: nextRemaining, nextType: nextType)
+                transitionToCountdown()
+            }
+            if wasInBreak {
+                onBreakInterrupted?()
             }
         }
     }
@@ -211,6 +250,7 @@ public final class BreakScheduler: ObservableObject {
 
     /// Immediately starts a break of the given type.
     public func triggerBreakNow(type: BreakType) {
+        userPauseExpiry = nil
         startBreak(type: type)
     }
 
@@ -224,17 +264,17 @@ public final class BreakScheduler: ObservableObject {
             return
         }
 
+        let wasActiveBreak = state.isActiveBreak
         if postponedType == .micro {
-            secondsUntilNextMicro = seconds
+            secondsUntilNextMicro = wasActiveBreak ? seconds : max(secondsUntilNextMicro, seconds)
         } else {
-            secondsUntilNextLong = seconds
+            secondsUntilNextLong = wasActiveBreak ? seconds : max(secondsUntilNextLong, seconds)
+            secondsUntilNextMicro = max(secondsUntilNextMicro, seconds)
         }
         currentBreakSecondsRemaining = 0
         hasFiredPreBreakWarning = false
 
-        let nextType: BreakType = (secondsUntilNextLong < secondsUntilNextMicro) ? .long : .micro
-        let nextRemaining = (nextType == .long) ? secondsUntilNextLong : secondsUntilNextMicro
-        state = .countingDown(secondsRemaining: nextRemaining, nextType: nextType)
+        transitionToCountdown()
         onBreakPostponed?(postponedType)
     }
 
@@ -259,6 +299,10 @@ public final class BreakScheduler: ObservableObject {
 
     /// Pauses break countdowns optionally for `duration` seconds.
     public func pause(for duration: TimeInterval? = nil) {
+        let wasInBreak = state.isActiveBreak
+        if wasInBreak {
+            currentBreakSecondsRemaining = 0
+        }
         if let duration = duration {
             userPauseExpiry = dateProvider().addingTimeInterval(duration)
             state = .paused(reason: .userManuallyPaused(until: userPauseExpiry))
@@ -266,14 +310,15 @@ public final class BreakScheduler: ObservableObject {
             userPauseExpiry = nil
             state = .paused(reason: .userManuallyPaused(until: nil))
         }
+        if wasInBreak {
+            onBreakInterrupted?()
+        }
     }
 
     /// Resumes break countdowns from a manual pause.
     public func resume() {
         userPauseExpiry = nil
-        let nextType: BreakType = (secondsUntilNextLong <= secondsUntilNextMicro) ? .long : .micro
-        let nextSeconds = (nextType == .long) ? secondsUntilNextLong : secondsUntilNextMicro
-        state = .countingDown(secondsRemaining: nextSeconds, nextType: nextType)
+        transitionToCountdown()
     }
 
     // MARK: - Private Helpers
@@ -285,7 +330,7 @@ public final class BreakScheduler: ObservableObject {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor [weak self] in
+            MainActor.assumeIsolated {
                 self?.handleSystemWillSleep()
             }
         }
@@ -295,10 +340,18 @@ public final class BreakScheduler: ObservableObject {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor [weak self] in
+            MainActor.assumeIsolated {
                 self?.handleSystemDidWake()
             }
         }
+    }
+
+    @discardableResult
+    private func transitionToCountdown() -> (type: BreakType, remaining: TimeInterval) {
+        let nextType: BreakType = (secondsUntilNextLong <= secondsUntilNextMicro) ? .long : .micro
+        let nextRemaining = (nextType == .long) ? secondsUntilNextLong : secondsUntilNextMicro
+        state = .countingDown(secondsRemaining: nextRemaining, nextType: nextType)
+        return (nextType, nextRemaining)
     }
 
     private func startBreak(type: BreakType) {
@@ -318,8 +371,6 @@ public final class BreakScheduler: ObservableObject {
         }
         currentBreakSecondsRemaining = 0
         hasFiredPreBreakWarning = false
-        let nextType: BreakType = (secondsUntilNextLong < secondsUntilNextMicro) ? .long : .micro
-        let nextRemaining = (nextType == .long) ? secondsUntilNextLong : secondsUntilNextMicro
-        state = .countingDown(secondsRemaining: nextRemaining, nextType: nextType)
+        transitionToCountdown()
     }
 }

@@ -36,6 +36,7 @@
 		9734296052F752B5F9D0567F /* GrasslookConfigStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8AE29EE60109B8876C4EF8A8 /* GrasslookConfigStore.swift */; };
 		99CFC33920B4CCA347EDE0E4 /* BrowserDiscoveryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C8602C0C1119851DE28BAF6 /* BrowserDiscoveryTests.swift */; };
 		9BC9D7EFA180D237B1716E71 /* VisualEffectBackgroundView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 16E34B474F407D4A23648DDB /* VisualEffectBackgroundView.swift */; };
+		A835A67EB3107749B7CCCEEF /* MockSensors.swift in Sources */ = {isa = PBXBuildFile; fileRef = 143547AB669626EFF787BE3C /* MockSensors.swift */; };
 		A95AC9633ACAD8FD10AC2C2A /* CooldownManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6945A0A889E4B986C5FE845A /* CooldownManager.swift */; };
 		B14062797358835434C9F05C /* AnalyticsManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = A6D6F9093D60F4A0A6529A09 /* AnalyticsManager.swift */; };
 		B625409772249E179F13A838 /* AnalyticsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 72A5E5F10A15E4EABF4A9F91 /* AnalyticsTests.swift */; };
@@ -47,6 +48,7 @@
 		C53E7EA7196518A0F57DECBA /* CLIArguments.swift in Sources */ = {isa = PBXBuildFile; fileRef = D3BAF361323F3FFB1B769011 /* CLIArguments.swift */; };
 		C76D26B14A1EA8212A3AD0BB /* publik-app-token.txt in Resources */ = {isa = PBXBuildFile; fileRef = A981567FDFF1283A5B6B742B /* publik-app-token.txt */; };
 		C7A60B8D3C84BB6C24B14ACC /* ForestTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5EBEC507367E2F29AB320D89 /* ForestTheme.swift */; };
+		CBFA707EEF9AA43D835BC06D /* CLIArgumentsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7F3533D245D4B487543FB85 /* CLIArgumentsTests.swift */; };
 		CE2B227381E22B350862C2C9 /* AppInterceptionEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = F8CFC6105899EB997E58E596 /* AppInterceptionEngine.swift */; };
 		D11A75963C97A215EE981329 /* PublikGateWindowController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5CBACDC0719C698244055BE5 /* PublikGateWindowController.swift */; };
 		D26F98E26DC36DB11E285E5D /* BreakType.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A65DAD5E5282C7E151924AB /* BreakType.swift */; };
@@ -78,6 +80,7 @@
 		0F2F2017ADE4D3907B044614 /* BrowserPermissionChecker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserPermissionChecker.swift; sourceTree = "<group>"; };
 		10C389641641FBB7D8C120A6 /* FocusSchedule.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FocusSchedule.swift; sourceTree = "<group>"; };
 		11515248745C5855E84799B9 /* SoundSettingsPane.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SoundSettingsPane.swift; sourceTree = "<group>"; };
+		143547AB669626EFF787BE3C /* MockSensors.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MockSensors.swift; sourceTree = "<group>"; };
 		145481CEE3B7B029C7AAF77D /* BrowserMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserMonitor.swift; sourceTree = "<group>"; };
 		16E34B474F407D4A23648DDB /* VisualEffectBackgroundView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VisualEffectBackgroundView.swift; sourceTree = "<group>"; };
 		1965F7389DEAD1EA6C86D9D8 /* BreaksSettingsPane.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BreaksSettingsPane.swift; sourceTree = "<group>"; };
@@ -111,6 +114,7 @@
 		A6D6F9093D60F4A0A6529A09 /* AnalyticsManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AnalyticsManager.swift; sourceTree = "<group>"; };
 		A981567FDFF1283A5B6B742B /* publik-app-token.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "publik-app-token.txt"; sourceTree = "<group>"; };
 		AC828C62D68672BA5D761744 /* InstalledAppsProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InstalledAppsProvider.swift; sourceTree = "<group>"; };
+		B7F3533D245D4B487543FB85 /* CLIArgumentsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CLIArgumentsTests.swift; sourceTree = "<group>"; };
 		C229A0FA26630344C799F17F /* TargetRule.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TargetRule.swift; sourceTree = "<group>"; };
 		C567F150BC7553120E2A13CB /* OverlayWindowController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OverlayWindowController.swift; sourceTree = "<group>"; };
 		CAC0F52FA6A0EE53470ACE18 /* InterceptionPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InterceptionPolicy.swift; sourceTree = "<group>"; };
@@ -245,6 +249,7 @@
 				3B002EDBC7CBA299399F252A /* BreakSchedulerTests.swift */,
 				4C8602C0C1119851DE28BAF6 /* BrowserDiscoveryTests.swift */,
 				DF3CF6F7CB4D9665D59F8F2C /* BrowserEnforcementTests.swift */,
+				B7F3533D245D4B487543FB85 /* CLIArgumentsTests.swift */,
 				614F177DC99CFEA2A0A9A59F /* ConfigPersistenceTests.swift */,
 				532930B96BF785BBE6B91D50 /* GrasslookTests.swift */,
 				CCF24268A3F296E2A5920DEB /* InterceptionTests.swift */,
@@ -348,6 +353,7 @@
 			isa = PBXGroup;
 			children = (
 				513A681A1F4C02B2492752A4 /* MockBrowserMonitor.swift */,
+				143547AB669626EFF787BE3C /* MockSensors.swift */,
 			);
 			path = Support;
 			sourceTree = "<group>";
@@ -451,10 +457,12 @@
 				05042011311B9DE364656912 /* BreakSchedulerTests.swift in Sources */,
 				99CFC33920B4CCA347EDE0E4 /* BrowserDiscoveryTests.swift in Sources */,
 				13A23E4C6EDF5E6D601B6D82 /* BrowserEnforcementTests.swift in Sources */,
+				CBFA707EEF9AA43D835BC06D /* CLIArgumentsTests.swift in Sources */,
 				85D2AD568BC52A360EF7CDEB /* ConfigPersistenceTests.swift in Sources */,
 				8B2197C28D6D0944B68432A4 /* GrasslookTests.swift in Sources */,
 				DB247552D6F348343F09FEDC /* InterceptionTests.swift in Sources */,
 				D8BE0580AD6CF2FEB5472A79 /* MockBrowserMonitor.swift in Sources */,
+				A835A67EB3107749B7CCCEEF /* MockSensors.swift in Sources */,
 				BDBE52E66CADEEB8BA8E02F5 /* PublikTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

@@ -172,6 +172,11 @@ struct TargetRuleInputForm: View {
             .labelsHidden()
             .pickerStyle(.menu)
             .frame(width: SettingsFormLayout.sliderWidth, alignment: .leading)
+            .onChange(of: kindIndex) { _, _ in
+                name = ""
+                pattern = ""
+                selectedAppId = ""
+            }
 
             if kindIndex == 1 {
                 HStack(spacing: 8) {
@@ -205,10 +210,16 @@ struct TargetRuleInputForm: View {
                 TextField(kindIndex == 0 ? "Name (e.g. YouTube)" : "App Name", text: $name)
                     .textFieldStyle(.roundedBorder)
                     .frame(minWidth: 110, maxWidth: 145)
+                    .onSubmit {
+                        if canSubmit { onAdd() }
+                    }
 
                 TextField(kindIndex == 0 ? "Domain (e.g. youtube.com)" : "Bundle ID", text: $pattern)
                     .textFieldStyle(.roundedBorder)
                     .frame(minWidth: 130, maxWidth: 175)
+                    .onSubmit {
+                        if canSubmit { onAdd() }
+                    }
 
                 Button(buttonTitle) {
                     onAdd()
@@ -225,6 +236,7 @@ struct TargetRuleInputForm: View {
 /// Relaunches the current app bundle via positional shell argument and terminates this instance.
 @MainActor
 func relaunchApp() {
+    guard !GrasslookCoordinator.shared.isStrictCurfewActive else { return }
     let bundlePath = Bundle.main.bundlePath
     let task = Process()
     task.executableURL = URL(fileURLWithPath: "/bin/sh")

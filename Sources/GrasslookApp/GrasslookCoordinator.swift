@@ -94,7 +94,9 @@ public final class GrasslookCoordinator: ObservableObject {
         self.browserDiscovery = browserDiscovery
         self.permissionChecker = permissionChecker
         self.launchAtLogin = launchAtLogin ?? LaunchAtLoginManager()
-        self.notifications = notifications ?? PreBreakNotificationManager()
+        let resolvedNotifications = notifications ?? PreBreakNotificationManager()
+        resolvedNotifications.isSoundEnabled = loadedConfig.isSoundEnabled
+        self.notifications = resolvedNotifications
 
         if let endsAt = loadedConfig.focusSessionEndsAt {
             let remaining = endsAt.timeIntervalSince(dateProvider())
@@ -123,6 +125,12 @@ public final class GrasslookCoordinator: ObservableObject {
     /// Starts notifications, login-item status refresh, break scheduler, and app/browser interception.
     public func start() {
         notifications.configureIfAvailable()
+        if config.preBreakWarningEnabled {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                _ = await self.notifications.requestAuthorizationIfNeeded()
+            }
+        }
         launchAtLogin.refreshStatus()
         scheduler.start()
         interception.startMonitoring()
@@ -148,33 +156,13 @@ public final class GrasslookCoordinator: ObservableObject {
         persistConfig()
     }
 
-    /// Syncs live component settings into `config` and atomically persists to disk.
-    public func saveConfig() {
-        config.microInterval = scheduler.microInterval
-        config.microDuration = scheduler.microDuration
-        config.longInterval = scheduler.longInterval
-        config.longDuration = scheduler.longDuration
-        config.idleThreshold = scheduler.idleThreshold
-        config.smartPauseEnabled = scheduler.smartPauseEnabled
-        config.preBreakWarningEnabled = scheduler.preBreakWarningEnabled
-        config.preBreakWarningLeadSeconds = scheduler.preBreakWarningLeadSeconds
-        config.targetRules = interception.rules
-        config.browserEnforcementAction = interception.browserEnforcementAction
-        config.sendCmdWToNonScriptableBrowsers = interception.sendCmdWToNonScriptableBrowsers
-        config.blockingMode = interception.blockingMode
-        config.allowedRules = interception.allowedRules
-        config.isSoundEnabled = audio.isSoundEnabled
-        config.audioVolume = audio.volume
-        config.activeCooldowns = interception.cooldownManager.activeCooldownsSnapshot()
-        browserDiscovery.setCustomBrowsers(Set(config.customBrowserBundleIds))
-        persistConfig()
-    }
-
     private func applyConfigToServices() {
-        scheduler.microInterval = config.microInterval
-        scheduler.microDuration = config.microDuration
-        scheduler.longInterval = config.longInterval
-        scheduler.longDuration = config.longDuration
+        scheduler.updateIntervals(
+            microInterval: config.microInterval,
+            microDuration: config.microDuration,
+            longInterval: config.longInterval,
+            longDuration: config.longDuration
+        )
         scheduler.idleThreshold = config.idleThreshold
         scheduler.smartPauseEnabled = config.smartPauseEnabled
         scheduler.preBreakWarningEnabled = config.preBreakWarningEnabled
@@ -188,16 +176,12 @@ public final class GrasslookCoordinator: ObservableObject {
 
         audio.isSoundEnabled = config.isSoundEnabled
         audio.volume = config.audioVolume
+        notifications.isSoundEnabled = config.isSoundEnabled
 
         browserDiscovery.setCustomBrowsers(Set(config.customBrowserBundleIds))
     }
 
     // MARK: - Focus Schedule & Curfew
-
-    /// Current late-night focus phase evaluated at the current time.
-    public var currentFocusPhase: FocusPhase {
-        config.focusSchedule.phase(at: dateProvider())
-    }
 
     /// Whether curfew hours are currently active, regardless of strictness level.
     public var isCurfewActive: Bool {
@@ -356,6 +340,9 @@ public final class GrasslookCoordinator: ObservableObject {
 
         scheduler.onBreakStarted = { [weak self] type in
             guard let self = self else { return }
+            if let active = self.interception.activeIntervention {
+                self.interception.dismissInterventionAndCloseApp(for: active)
+            }
             self.notifications.clearPendingWarnings()
             self.audio.playBreakStartChime()
             let duration = (type == .micro) ? self.scheduler.microDuration : self.scheduler.longDuration
@@ -379,16 +366,20 @@ public final class GrasslookCoordinator: ObservableObject {
             self.audio.playBreakEndChime()
             let duration = (type == .micro) ? self.scheduler.microDuration : self.scheduler.longDuration
             self.analytics.recordBreakTaken(type: type, duration: duration)
-            self.overlays.dismissOverlays()
+            self.overlays.dismissBreakOverlay()
         }
 
         scheduler.onBreakSkipped = { [weak self] type in
             self?.analytics.recordBreakSkipped(type: type)
-            self?.overlays.dismissOverlays()
+            self?.overlays.dismissBreakOverlay()
         }
 
         scheduler.onBreakPostponed = { [weak self] _ in
-            self?.overlays.dismissOverlays()
+            self?.overlays.dismissBreakOverlay()
+        }
+
+        scheduler.onBreakInterrupted = { [weak self] in
+            self?.overlays.dismissBreakOverlay()
         }
 
         interception.policyProvider = { [weak self] in
@@ -414,7 +405,10 @@ public final class GrasslookCoordinator: ObservableObject {
 
         interception.onInterventionTriggered = { [weak self] intervention in
             guard let self = self else { return }
-            self.audio.playBreathingCue()
+            if self.overlays.activeOverlayKind == .breakOverlay {
+                self.interception.dismissInterventionAndCloseApp(for: intervention)
+                return
+            }
 
             let now = self.dateProvider()
             let appName = intervention.application.localizedName ?? "Application"
@@ -429,7 +423,7 @@ public final class GrasslookCoordinator: ObservableObject {
             let isFocusLocked = self.isFocusSessionActive && !strictCurfew && self.interception.isAppAllowlistActiveNow
             let canBreakGlass = self.canUseBreakGlassNow()
 
-            self.overlays.presentFrictionOverlay(
+            let presented = self.overlays.presentFrictionOverlay(
                 appName: appName,
                 domainName: domain,
                 duration: effectiveDuration,
@@ -446,17 +440,24 @@ public final class GrasslookCoordinator: ObservableObject {
                     self?.interception.proceedPastIntervention(for: intervention)
                 },
                 onBreakGlass: { [weak self] intentionNote in
-                    guard let self = self else { return }
+                    guard let self = self else { return false }
                     if self.consumeBreakGlass(intentionNote: intentionNote, ruleName: intervention.rule.name) {
                         self.analytics.recordDistractionContinued(delayDuration: effectiveDuration)
-                        self.interception.proceedPastIntervention(for: intervention)
+                        self.interception.proceedPastIntervention(for: intervention, isBreakGlass: true)
+                        return true
                     }
+                    return false
                 },
                 onCloseApp: { [weak self] in
                     self?.analytics.recordDistractionAvoided(delayDuration: effectiveDuration)
                     self?.interception.dismissInterventionAndCloseApp(for: intervention)
                 }
             )
+            if presented {
+                self.audio.playBreathingCue()
+            } else {
+                self.interception.dismissInterventionAndCloseApp(for: intervention)
+            }
         }
     }
 }

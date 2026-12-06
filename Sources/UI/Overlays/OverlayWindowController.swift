@@ -3,6 +3,13 @@
 import AppKit
 import SwiftUI
 
+/// Identifies the currently presented full-screen overlay category.
+public enum ActiveOverlayKind: Equatable, Sendable {
+    case none
+    case breakOverlay
+    case friction
+}
+
 /// Manages full-screen overlay panels across all connected displays.
 @MainActor
 public final class OverlayWindowController: ObservableObject {
@@ -12,6 +19,12 @@ public final class OverlayWindowController: ObservableObject {
 
     /// Indicates whether an overlay is currently displayed on at least one screen.
     public private(set) var isShowingOverlay: Bool = false
+
+    /// Indicates which overlay category is currently displayed.
+    public private(set) var activeOverlayKind: ActiveOverlayKind = .none
+
+    /// Exposed internally so tests can invoke the wrapped break-glass callback directly.
+    internal private(set) var activeBreakGlassHandler: ((String) -> Bool)?
 
     /// Creates an overlay window controller that tracks display configuration changes.
     public init() {
@@ -49,19 +62,20 @@ public final class OverlayWindowController: ObservableObject {
             strictMode: strictMode,
             isDuskCueActive: isDuskCueActive,
             onSkip: { [weak self] in
-                self?.dismissOverlays()
+                self?.dismissBreakOverlay()
                 onSkip()
             },
             onPostpone: { [weak self] in
-                self?.dismissOverlays()
+                self?.dismissBreakOverlay()
                 onPostpone()
             }
         )
 
-        displayViewOnAllScreens(rootView: AnyView(view))
+        _ = displayViewOnAllScreens(rootView: AnyView(view), kind: .breakOverlay)
     }
 
-    /// Shows a breathing delay overlay on all connected screens.
+    /// Shows a breathing delay overlay on all connected screens unless suppressed by a break overlay or empty displays.
+    @discardableResult
     public func presentFrictionOverlay(
         appName: String,
         domainName: String?,
@@ -75,13 +89,20 @@ public final class OverlayWindowController: ObservableObject {
         breakGlassWaitSeconds: TimeInterval = 30.0,
         breakGlassMinNoteLength: Int = 4,
         onProceed: @escaping () -> Void,
-        onBreakGlass: ((String) -> Void)? = nil,
+        onBreakGlass: ((String) -> Bool)? = nil,
         onCloseApp: @escaping () -> Void
-    ) {
-        let wrappedBreakGlass: ((String) -> Void)? = onBreakGlass.map { handler in
+    ) -> Bool {
+        guard activeOverlayKind != .breakOverlay, !NSScreen.screens.isEmpty else {
+            return false
+        }
+
+        let wrappedBreakGlass: ((String) -> Bool)? = onBreakGlass.map { handler in
             { [weak self] note in
-                self?.dismissOverlays()
-                handler(note)
+                let consumed = handler(note)
+                if consumed {
+                    self?.dismissOverlays()
+                }
+                return consumed
             }
         }
 
@@ -108,7 +129,17 @@ public final class OverlayWindowController: ObservableObject {
             }
         )
 
-        displayViewOnAllScreens(rootView: AnyView(view))
+        let presented = displayViewOnAllScreens(rootView: AnyView(view), kind: .friction)
+        if presented {
+            activeBreakGlassHandler = wrappedBreakGlass
+        }
+        return presented
+    }
+
+    /// Dismisses overlays only when a break overlay is currently active.
+    public func dismissBreakOverlay() {
+        guard activeOverlayKind == .breakOverlay else { return }
+        dismissOverlays()
     }
 
     /// Dismisses all active overlay panels.
@@ -118,30 +149,45 @@ public final class OverlayWindowController: ObservableObject {
         }
         overlayPanels.removeAll()
         currentRootView = nil
+        activeBreakGlassHandler = nil
         isShowingOverlay = false
+        activeOverlayKind = .none
     }
 
     // MARK: - Private Panel Creation
 
-    private func displayViewOnAllScreens(rootView: AnyView) {
+    @discardableResult
+    private func displayViewOnAllScreens(rootView: AnyView, kind: ActiveOverlayKind) -> Bool {
         dismissOverlays()
         let screens = NSScreen.screens
         guard !screens.isEmpty else {
-            return
+            return false
         }
 
+        let activeScreen = screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) }
+            ?? NSScreen.main
+            ?? screens.first
+
         currentRootView = rootView
+        var keyPanel: NSPanel?
         for screen in screens {
             let panel = createOverlayPanel(for: screen, rootView: rootView)
-            panel.makeKeyAndOrderFront(nil)
+            if screen == activeScreen {
+                keyPanel = panel
+            } else {
+                panel.orderFrontRegardless()
+            }
             overlayPanels.append(panel)
         }
+        keyPanel?.makeKeyAndOrderFront(nil)
         isShowingOverlay = true
+        activeOverlayKind = kind
+        return true
     }
 
     func createOverlayPanel(for screen: NSScreen, rootView: AnyView) -> NSPanel {
         let panel = KeyableOverlayPanel(
-            contentRect: screen.frame,
+            contentRect: NSRect(origin: .zero, size: screen.frame.size),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false,
@@ -153,7 +199,7 @@ public final class OverlayWindowController: ObservableObject {
         panel.backgroundColor = .clear
         panel.hasShadow = false
         panel.ignoresMouseEvents = false
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
 
         let hostingView = NSHostingView(rootView: rootView)
         // Use local zero-origin bounds so secondary display coordinates do not shift content off-screen.
@@ -165,8 +211,23 @@ public final class OverlayWindowController: ObservableObject {
     }
 
     private func repositionPanels() {
-        guard isShowingOverlay, let rootView = currentRootView else { return }
-        displayViewOnAllScreens(rootView: rootView)
+        guard isShowingOverlay, activeOverlayKind != .none, let rootView = currentRootView else { return }
+        let screens = NSScreen.screens
+        guard !screens.isEmpty else { return }
+
+        if overlayPanels.count == screens.count {
+            for (panel, screen) in zip(overlayPanels, screens) {
+                panel.setFrame(screen.frame, display: true)
+                panel.contentView?.frame = NSRect(origin: .zero, size: screen.frame.size)
+            }
+            return
+        }
+
+        let preservedKind = activeOverlayKind
+        let preservedBreakGlassHandler = activeBreakGlassHandler
+        if displayViewOnAllScreens(rootView: rootView, kind: preservedKind) {
+            activeBreakGlassHandler = preservedBreakGlassHandler
+        }
     }
 }
 

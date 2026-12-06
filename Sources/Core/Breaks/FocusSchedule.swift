@@ -111,7 +111,7 @@ public struct FocusScheduleConfig: Codable, Sendable, Equatable {
             return .curfew
         }
 
-        if windDownMinutes > 0 {
+        if curfewStart != curfewEnd && windDownMinutes > 0 {
             let clampedWindDown = min(windDownMinutes, 1439)
             let windDownStartMin = ((curfewStartMin - clampedWindDown) % 1440 + 1440) % 1440
             if Self.isMinute(minutes, inHalfOpenRangeFrom: windDownStartMin, to: curfewStartMin) {
@@ -133,19 +133,12 @@ public struct FocusScheduleConfig: Codable, Sendable, Equatable {
             return nil
         }
 
-        let minutes = Self.minutesFromMidnight(for: date, calendar: calendar)
-        let targetDay: Date
-        if minutes < curfewEnd.minutesFromMidnight {
-            targetDay = date
-        } else {
-            targetDay = calendar.date(byAdding: .day, value: 1, to: date) ?? date
-        }
-
-        var components = calendar.dateComponents([.year, .month, .day], from: targetDay)
-        components.hour = curfewEnd.hour
-        components.minute = curfewEnd.minute
-        components.second = 0
-        return calendar.date(from: components)
+        return calendar.nextDate(
+            after: date,
+            matching: DateComponents(hour: curfewEnd.hour, minute: curfewEnd.minute, second: 0),
+            matchingPolicy: .nextTime,
+            repeatedTimePolicy: .first
+        )
     }
 
     /// Returns true when strict curfew enforcement is currently active.

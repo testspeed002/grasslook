@@ -16,16 +16,3 @@ public struct SystemIdleSensor: IdleSensorProtocol {
         return CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: anyEvent)
     }
 }
-
-/// Mock idle sensor for deterministic unit tests.
-public final class MockIdleSensor: IdleSensorProtocol, @unchecked Sendable {
-    public var currentIdleSeconds: TimeInterval = 0
-
-    public init(currentIdleSeconds: TimeInterval = 0) {
-        self.currentIdleSeconds = currentIdleSeconds
-    }
-
-    public func secondsSinceLastActivity() -> TimeInterval {
-        return currentIdleSeconds
-    }
-}

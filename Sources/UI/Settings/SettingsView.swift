@@ -22,31 +22,34 @@ public struct SettingsPaneView: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            switch tab {
-            case .breaks:
-                BreaksSettingsPane(coordinator: coordinator)
-            case .friction:
-                DelaysSettingsPane(coordinator: coordinator)
-            case .sensory:
-                SoundSettingsPane(coordinator: coordinator)
-            case .stats:
-                StatsSettingsPane(analytics: coordinator.analytics)
-            case .permissions:
-                PermissionsSettingsPane(coordinator: coordinator)
+        ScrollView(.vertical, showsIndicators: true) {
+            VStack(alignment: .leading, spacing: 16) {
+                switch tab {
+                case .breaks:
+                    BreaksSettingsPane(coordinator: coordinator)
+                case .friction:
+                    DelaysSettingsPane(coordinator: coordinator)
+                case .sensory:
+                    SoundSettingsPane(coordinator: coordinator)
+                case .stats:
+                    StatsSettingsPane(analytics: coordinator.analytics)
+                case .permissions:
+                    PermissionsSettingsPane(coordinator: coordinator)
+                }
             }
+            .padding(.horizontal, 28)
+            .padding(.vertical, 20)
+            .frame(width: SettingsWindowController.paneWidth, alignment: .topLeading)
+            .fixedSize(horizontal: false, vertical: true)
+            .controlSize(.regular)
+            .background(
+                GeometryReader { proxy in
+                    Color.clear
+                        .preference(key: PaneHeightPreferenceKey.self, value: proxy.size.height)
+                }
+            )
         }
-        .padding(.horizontal, 28)
-        .padding(.vertical, 20)
-        .frame(width: SettingsWindowController.paneWidth, alignment: .topLeading)
-        .fixedSize(horizontal: false, vertical: true)
-        .controlSize(.regular)
-        .background(
-            GeometryReader { proxy in
-                Color.clear
-                    .preference(key: PaneHeightPreferenceKey.self, value: proxy.size.height)
-            }
-        )
+        .frame(width: SettingsWindowController.paneWidth)
         .onPreferenceChange(PaneHeightPreferenceKey.self) { newHeight in
             guard newHeight > 0, abs(newHeight - lastReportedHeight) > 0.5 else { return }
             lastReportedHeight = newHeight

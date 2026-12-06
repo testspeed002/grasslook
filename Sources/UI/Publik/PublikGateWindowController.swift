@@ -21,23 +21,30 @@ final class PublikGateModel: ObservableObject, PublikSignInUI {
     @Published var signInURL: URL?
 
     private var pick: CheckedContinuation<String?, Never>?
+    private var showToken: UUID?
     private var signInEnd: CheckedContinuation<String, Never>?
+    private var signInToken: UUID?
 
     func show(_ s: Publik.Screen) async -> String? {
-        await withTaskCancellationHandler {
+        if Task.isCancelled { return nil }
+        let token = UUID()
+        return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 pick?.resume(returning: nil)
+                showToken = token
                 screen = s
                 pick = continuation
             }
         } onCancel: {
             Task { @MainActor in
+                guard self.showToken == token else { return }
                 self.press(nil)
             }
         }
     }
 
     func press(_ action: String?) {
+        showToken = nil
         pick?.resume(returning: action)
         pick = nil
         if action == nil {
@@ -46,14 +53,25 @@ final class PublikGateModel: ObservableObject, PublikSignInUI {
     }
 
     func signIn(_ embedURL: URL) async -> String {
-        await withCheckedContinuation { continuation in
-            signInEnd?.resume(returning: "closed")
-            signInEnd = continuation
-            signInURL = embedURL
+        if Task.isCancelled { return "closed" }
+        let token = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                signInEnd?.resume(returning: "closed")
+                signInToken = token
+                signInEnd = continuation
+                signInURL = embedURL
+            }
+        } onCancel: {
+            Task { @MainActor in
+                guard self.signInToken == token else { return }
+                self.endSignIn("closed")
+            }
         }
     }
 
     func endSignIn(_ result: String) {
+        signInToken = nil
         signInEnd?.resume(returning: result)
         signInEnd = nil
         signInURL = nil
@@ -94,12 +112,25 @@ struct PublikSignInSheet: NSViewRepresentable {
             _ webView: WKWebView,
             decidePolicyFor action: WKNavigationAction
         ) async -> WKNavigationActionPolicy {
-            let url = action.request.url
-            if action.targetFrame?.isMainFrame == true, url?.path.hasPrefix("/embed/done") == true {
-                reachedDone = true
+            guard let url = action.request.url else {
+                return .cancel
             }
-            let scheme = url?.scheme?.lowercased() ?? ""
-            return ["https", "http", "about", "blob", "data"].contains(scheme) ? .allow : .cancel
+            let scheme = url.scheme?.lowercased() ?? ""
+            let isMainFrame = action.targetFrame?.isMainFrame ?? true
+            if isMainFrame {
+                guard scheme == "https" else {
+                    return .cancel
+                }
+                let expectedHost = URL(string: Publik.origin)?.host?.lowercased()
+                if let host = url.host?.lowercased(),
+                   let expectedHost,
+                   host == expectedHost,
+                   url.path.hasPrefix("/embed/done") {
+                    reachedDone = true
+                }
+                return .allow
+            }
+            return scheme == "https" || scheme == "about" ? .allow : .cancel
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {

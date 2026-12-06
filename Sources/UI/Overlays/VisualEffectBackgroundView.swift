@@ -1,8 +1,10 @@
-import SwiftUI
 import AppKit
+import SwiftUI
 
-/// SwiftUI wrapper for NSVisualEffectView providing Liquid Glass blur effects.
-public struct VisualEffectBackgroundView: NSViewRepresentable {
+/// SwiftUI wrapper for NSVisualEffectView with a solid Reduce Transparency fallback.
+public struct VisualEffectBackgroundView: View {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
     public var material: NSVisualEffectView.Material
     public var blendingMode: NSVisualEffectView.BlendingMode
     public var state: NSVisualEffectView.State
@@ -17,7 +19,25 @@ public struct VisualEffectBackgroundView: NSViewRepresentable {
         self.state = state
     }
 
-    public func makeNSView(context: Context) -> NSVisualEffectView {
+    public var body: some View {
+        if reduceTransparency {
+            Color(nsColor: .windowBackgroundColor)
+        } else {
+            VisualEffectRepresentable(
+                material: material,
+                blendingMode: blendingMode,
+                state: state
+            )
+        }
+    }
+}
+
+private struct VisualEffectRepresentable: NSViewRepresentable {
+    var material: NSVisualEffectView.Material
+    var blendingMode: NSVisualEffectView.BlendingMode
+    var state: NSVisualEffectView.State
+
+    func makeNSView(context: Context) -> NSVisualEffectView {
         let view = NSVisualEffectView()
         view.material = material
         view.blendingMode = blendingMode
@@ -25,7 +45,7 @@ public struct VisualEffectBackgroundView: NSViewRepresentable {
         return view
     }
 
-    public func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
+    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
         nsView.material = material
         nsView.blendingMode = blendingMode
         nsView.state = state

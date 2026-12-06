@@ -81,23 +81,28 @@ public enum RuleMatcher {
         blockRules: [TargetRule],
         allowedRules: [TargetRule],
         isFocusActive: Bool,
-        cooldownManager: CooldownManager? = nil
+        cooldownManager: CooldownManager? = nil,
+        allowRegularCooldowns: Bool = true
     ) -> TargetRule? {
+        guard !AppInterceptionEngine.isSystemExempt(bundleIdentifier: bundleId) else {
+            return nil
+        }
+
         if mode == .allowlistDuringFocus && isFocusActive {
             let enabledAllowedApps = allowedRules.filter {
                 guard $0.isEnabled, case .application = $0.kind else { return false }
                 return true
             }
             if !enabledAllowedApps.isEmpty {
-                guard !AppInterceptionEngine.isSystemExempt(bundleIdentifier: bundleId),
-                      !enabledAllowedApps.contains(where: { $0.matches(bundleIdentifier: bundleId) }) else {
+                guard !enabledAllowedApps.contains(where: { $0.matches(bundleIdentifier: bundleId) }) else {
                     return nil
                 }
                 let syntheticRule = TargetRule(
                     name: localizedName ?? bundleId,
                     kind: .application(bundleIdentifier: bundleId)
                 )
-                if let cooldownManager, cooldownManager.isUnderCooldown(for: syntheticRule) {
+                if let cooldownManager,
+                   cooldownManager.isUnderCooldown(for: syntheticRule, allowRegularCooldowns: allowRegularCooldowns) {
                     return nil
                 }
                 return syntheticRule
@@ -107,7 +112,8 @@ public enum RuleMatcher {
         return blockRules.first { rule in
             guard rule.isEnabled, case .application = rule.kind else { return false }
             guard rule.matches(bundleIdentifier: bundleId) else { return false }
-            if let cooldownManager, cooldownManager.isUnderCooldown(for: rule) {
+            if let cooldownManager,
+               cooldownManager.isUnderCooldown(for: rule, allowRegularCooldowns: allowRegularCooldowns) {
                 return false
             }
             return true
@@ -131,8 +137,11 @@ public enum RuleMatcher {
                 if enabledAllowedWebsites.contains(where: { $0.matches(url: url) }) {
                     return nil
                 }
-                guard let host = url.host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-                      !host.isEmpty else {
+                guard let rawHost = url.host else {
+                    return nil
+                }
+                let host = TargetRule.normalizeHost(rawHost)
+                guard !host.isEmpty else {
                     return nil
                 }
                 return TargetRule(
@@ -153,5 +162,5 @@ public enum RuleMatcher {
 internal enum ShieldNavigationState {
     case idle
     case suppressed(pid: pid_t, host: String, expiresAt: Date)
-    case awaitingContinue(pid: pid_t, rule: TargetRule, host: String, lastSeenAt: Date)
+    case awaitingContinue(pid: pid_t, rule: TargetRule, host: String, shownAt: Date, requiredDelay: TimeInterval, lastSeenAt: Date)
 }

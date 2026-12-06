@@ -5,8 +5,10 @@ import XCTest
 final class AnalyticsTests: XCTestCase {
 
     func testAnalyticsRecordingAndCompliance() {
-        let testDefaults = UserDefaults(suiteName: "GrasslookTests.Analytics")!
-        testDefaults.removePersistentDomain(forName: "GrasslookTests.Analytics")
+        let suiteName = "GrasslookTests.Analytics"
+        let testDefaults = UserDefaults(suiteName: suiteName)!
+        testDefaults.removePersistentDomain(forName: suiteName)
+        defer { testDefaults.removePersistentDomain(forName: suiteName) }
 
         let analytics = AnalyticsManager(userDefaults: testDefaults)
 
@@ -39,8 +41,10 @@ final class AnalyticsTests: XCTestCase {
     }
 
     func testAnalyticsDivisionByZeroGuards() {
-        let testDefaults = UserDefaults(suiteName: "GrasslookTests.AnalyticsZero")!
-        testDefaults.removePersistentDomain(forName: "GrasslookTests.AnalyticsZero")
+        let suiteName = "GrasslookTests.AnalyticsZero"
+        let testDefaults = UserDefaults(suiteName: suiteName)!
+        testDefaults.removePersistentDomain(forName: suiteName)
+        defer { testDefaults.removePersistentDomain(forName: suiteName) }
 
         let analytics = AnalyticsManager(userDefaults: testDefaults)
 

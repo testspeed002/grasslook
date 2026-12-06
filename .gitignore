@@ -1,4 +1,8 @@
-Sources/.DS_Store
-Sources/Core/.DS_Store
-npm/.DS_Store
-design/.DS_Store
+.DS_Store
+.derivedData/
+dist/
+npm/app/
+default.profraw
+*.profraw
+packaging/dmg-background*.png
+packaging/dmg-background.tiff

@@ -142,6 +142,11 @@ public final class BrowserDiscovery: @unchecked Sendable {
         "com.google.chrome.canary",
         "com.google.chrome.dev",
         "org.chromium.chromium",
+        "com.eloston.ungoogled-chromium",
+        "com.ungoogled-software.ungoogled-chromium",
+        "com.alex313031.thorium",
+        "com.thorium.thorium",
+        "com.srware.iron",
         "company.thebrowser.browser",
         "company.thebrowser.dia",
         "com.dia.browser",
@@ -318,7 +323,7 @@ public final class BrowserDiscovery: @unchecked Sendable {
         }
     }
 
-    /// Replaces the set of custom browser bundle identifiers.
+    /// Replaces the set of custom browser bundle identifiers and invalidates the discovery cache.
     public func setCustomBrowsers(_ bundleIdentifiers: Set<String>) {
         let normalized = Set(
             bundleIdentifiers
@@ -328,6 +333,8 @@ public final class BrowserDiscovery: @unchecked Sendable {
 
         lock.withLock {
             customBundleIdentifiers = normalized
+            hasDiscovered = false
+            cachedProfilesByBundleID.removeAll()
         }
     }
 
@@ -432,14 +439,6 @@ public final class BrowserDiscovery: @unchecked Sendable {
         }
 
         if frameworkNames.contains("chromium embedded framework.framework") {
-            if hasWebKitSignature(
-                bundleIdentifier: bundleIdentifier,
-                frameworkNames: frameworkNames,
-                macOSURL: macOSURL,
-                executableNames: executableNames
-            ) {
-                return .dualCEFWebKit
-            }
             return .cefNative
         }
 
@@ -457,16 +456,8 @@ public final class BrowserDiscovery: @unchecked Sendable {
             return .gecko
         }
 
-        if hasLadybirdSignature(frameworkNames: frameworkNames, executableNames: executableNames) {
-            return .ladybird
-        }
-
-        if hasWebKitSignature(
-            bundleIdentifier: bundleIdentifier,
-            frameworkNames: frameworkNames,
-            macOSURL: macOSURL,
-            executableNames: executableNames
-        ) {
+        if knownWebKitBundleIdentifiers.contains(bundleIdentifier)
+            || frameworkNames.contains(where: { $0 == "webkit.framework" || $0.contains("webkit") }) {
             return .webkit
         }
 
@@ -513,107 +504,6 @@ public final class BrowserDiscovery: @unchecked Sendable {
             .appendingPathComponent("browser", isDirectory: true)
             .appendingPathComponent("omni.ja", isDirectory: false)
         return fileManager.fileExists(atPath: omniURL.path) || fileManager.fileExists(atPath: browserOmniURL.path)
-    }
-
-    private static func hasLadybirdSignature(
-        frameworkNames: Set<String>,
-        executableNames: Set<String>
-    ) -> Bool {
-        if executableNames.contains(where: { $0.contains("ladybird") }) {
-            return true
-        }
-        if frameworkNames.contains(where: { $0.contains("ladybird") || $0.contains("libweb") }) {
-            return true
-        }
-        return false
-    }
-
-    private static func hasWebKitSignature(
-        bundleIdentifier: String,
-        frameworkNames: Set<String>,
-        macOSURL: URL,
-        executableNames: Set<String>
-    ) -> Bool {
-        if knownWebKitBundleIdentifiers.contains(bundleIdentifier) {
-            return true
-        }
-        if frameworkNames.contains(where: { $0 == "webkit.framework" || $0.contains("webkit") }) {
-            return true
-        }
-
-        let marker = Data("WebKit.framework".utf8)
-        for executableName in executableNames {
-            let executableURL = macOSURL.appendingPathComponent(executableName, isDirectory: false)
-            if executableContainsMarker(executableURL, marker: marker) {
-                return true
-            }
-        }
-
-        return false
-    }
-
-    /// Inspects leading Mach-O header/load-command chunks (including universal fat slices) for a framework marker.
-    private static func executableContainsMarker(_ executableURL: URL, marker: Data) -> Bool {
-        guard let handle = try? FileHandle(forReadingFrom: executableURL) else {
-            return false
-        }
-        defer { try? handle.close() }
-
-        let chunkSize = 262_144
-        guard let leadingChunk = try? handle.read(upToCount: chunkSize), !leadingChunk.isEmpty else {
-            return false
-        }
-        if leadingChunk.range(of: marker) != nil {
-            return true
-        }
-        guard leadingChunk.count >= 8 else {
-            return false
-        }
-
-        let magic = readBigEndianUInt32(from: leadingChunk, at: 0)
-        let isFat32 = magic == 0xCAFE_BABE
-        let isFat64 = magic == 0xCAFE_BABF
-        guard isFat32 || isFat64 else {
-            return false
-        }
-
-        let rawArchCount = Int(readBigEndianUInt32(from: leadingChunk, at: 4))
-        let archCount = min(rawArchCount, 16)
-        let entrySize = isFat32 ? 20 : 32
-
-        for index in 0..<archCount {
-            let entryOffset = 8 + index * entrySize
-            guard entryOffset + entrySize <= leadingChunk.count else { break }
-
-            let sliceOffset: UInt64 = isFat32
-                ? UInt64(readBigEndianUInt32(from: leadingChunk, at: entryOffset + 8))
-                : readBigEndianUInt64(from: leadingChunk, at: entryOffset + 8)
-            guard sliceOffset > 0 else { continue }
-
-            do {
-                try handle.seek(toOffset: sliceOffset)
-                if let sliceChunk = try handle.read(upToCount: chunkSize),
-                   sliceChunk.range(of: marker) != nil {
-                    return true
-                }
-            } catch {
-                continue
-            }
-        }
-
-        return false
-    }
-
-    private static func readBigEndianUInt32(from data: Data, at offset: Int) -> UInt32 {
-        (UInt32(data[offset]) << 24)
-            | (UInt32(data[offset + 1]) << 16)
-            | (UInt32(data[offset + 2]) << 8)
-            | UInt32(data[offset + 3])
-    }
-
-    private static func readBigEndianUInt64(from data: Data, at offset: Int) -> UInt64 {
-        (UInt64(readBigEndianUInt32(from: data, at: offset)) << 32)
-            | UInt64(readBigEndianUInt32(from: data, at: offset + 4))
     }
 
     private static func sortedProfiles(_ profiles: [BrowserProfile]) -> [BrowserProfile] {

@@ -179,7 +179,12 @@ struct DelaysSettingsPane: View {
     }
 
     private func addBlockedRule() {
-        guard let rule = makeTargetRule(name: newRuleName, pattern: newRulePattern, kindIndex: newRuleKindIndex) else {
+        guard let rule = makeTargetRule(
+            name: newRuleName,
+            pattern: newRulePattern,
+            kindIndex: newRuleKindIndex,
+            existingRules: coordinator.config.targetRules
+        ) else {
             return
         }
         coordinator.updateConfig { $0.targetRules.append(rule) }
@@ -189,7 +194,12 @@ struct DelaysSettingsPane: View {
     }
 
     private func addAllowedRule() {
-        guard let rule = makeTargetRule(name: newAllowedName, pattern: newAllowedPattern, kindIndex: newAllowedKindIndex) else {
+        guard let rule = makeTargetRule(
+            name: newAllowedName,
+            pattern: newAllowedPattern,
+            kindIndex: newAllowedKindIndex,
+            existingRules: coordinator.config.allowedRules
+        ) else {
             return
         }
         coordinator.updateConfig { $0.allowedRules.append(rule) }
@@ -198,13 +208,77 @@ struct DelaysSettingsPane: View {
         selectedAllowedAppId = ""
     }
 
-    private func makeTargetRule(name: String, pattern: String, kindIndex: Int) -> TargetRule? {
+    private func makeTargetRule(
+        name: String,
+        pattern: String,
+        kindIndex: Int,
+        existingRules: [TargetRule]
+    ) -> TargetRule? {
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedPattern = pattern.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedName.isEmpty, !trimmedPattern.isEmpty else { return nil }
-        let kind: TargetRuleKind = (kindIndex == 0)
-            ? .website(domainPattern: trimmedPattern)
-            : .application(bundleIdentifier: trimmedPattern)
+        guard !trimmedName.isEmpty else { return nil }
+
+        let kind: TargetRuleKind
+        if kindIndex == 0 {
+            guard let normalizedDomain = Self.normalizedWebsitePattern(pattern) else { return nil }
+            let isDuplicate = existingRules.contains { existing in
+                if case .website(let existingPattern) = existing.kind {
+                    let normalizedExisting = Self.normalizedWebsitePattern(existingPattern)
+                        ?? existingPattern.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    return normalizedExisting == normalizedDomain
+                }
+                return false
+            }
+            guard !isDuplicate else { return nil }
+            kind = .website(domainPattern: normalizedDomain)
+        } else {
+            let trimmedBundleId = pattern.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedBundleId.isEmpty else { return nil }
+            let loweredBundleId = trimmedBundleId.lowercased()
+            let isDuplicate = existingRules.contains { existing in
+                if case .application(let existingBundleId) = existing.kind {
+                    return existingBundleId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == loweredBundleId
+                }
+                return false
+            }
+            guard !isDuplicate else { return nil }
+            kind = .application(bundleIdentifier: trimmedBundleId)
+        }
+
         return TargetRule(name: trimmedName, kind: kind, delayDuration: 5.0, cooldownDuration: 900.0)
+    }
+
+    /// Normalizes a user-entered domain or pasted URL to a lowercase hostname without scheme, path, port, or trailing dot.
+    internal static func normalizedWebsitePattern(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !trimmed.isEmpty else { return nil }
+
+        let hasWildcard = trimmed.hasPrefix("*.")
+        let candidate = hasWildcard ? String(trimmed.dropFirst(2)) : trimmed
+        guard !candidate.isEmpty else { return nil }
+
+        let parsedURL: URL?
+        if candidate.contains("://") {
+            parsedURL = URL(string: candidate)
+        } else {
+            parsedURL = URL(string: "https://\(candidate)")
+        }
+
+        guard var host = parsedURL?.host?.lowercased(), !host.isEmpty else {
+            return nil
+        }
+
+        while host.hasPrefix(".") {
+            host.removeFirst()
+        }
+        while host.hasSuffix(".") {
+            host.removeLast()
+        }
+
+        guard !host.isEmpty,
+              host.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else {
+            return nil
+        }
+
+        return hasWildcard ? "*.\(host)" : host
     }
 }
